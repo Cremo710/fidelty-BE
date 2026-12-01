@@ -62,12 +62,15 @@ function getDummyPasswordHash(): Promise<string> {
  * Emette un'email di verifica per l'utente specificato.
  * Funzione pubblica riutilizzabile da altri controller.
  */
-export async function issueEmailVerification(user: { id: string; email: string; name: string | null }) {
+export async function issueEmailVerification(
+  user: { id: string; email: string; name: string | null },
+  pending: { passwordHash: string; name: string | null } | null = null,
+) {
   const rawToken = createEmailVerificationToken();
   const ttlHours = getEmailVerificationTtlHours();
   const expiresAt = new Date(Date.now() + ttlHours * 60 * 60 * 1000);
 
-  await userRepository.storeEmailVerificationToken(user.id, hashRawToken(rawToken), expiresAt);
+  await userRepository.storeEmailVerificationToken(user.id, hashRawToken(rawToken), expiresAt, pending);
   return emailService.sendEmailVerificationEmail({
     recipientEmail: user.email,
     recipientName: user.name,
@@ -81,8 +84,11 @@ export async function issueEmailVerification(user: { id: string; email: string; 
  * Gestisce la logica di registrazione, login e operazioni correlate
  */
 export class AuthController {
-  private async issueEmailVerification(user: { id: string; email: string; name: string | null }) {
-    return issueEmailVerification(user);
+  private async issueEmailVerification(
+    user: { id: string; email: string; name: string | null },
+    pending: { passwordHash: string; name: string | null } | null = null,
+  ) {
+    return issueEmailVerification(user, pending);
   }
 
   private async issuePasswordReset(user: { id: string; email: string; name: string | null }) {
@@ -162,14 +168,17 @@ export class AuthController {
       }
 
       if (existingUser) {
-        // Account mai verificato (pre-hijacking): chi conferma il codice ricevuto via email
-        // deve attivare la password scelta da lui, non quella di chi ha registrato l'email per primo.
-        // Si sostituiscono nome e password e si invia un nuovo codice (i precedenti vengono invalidati).
-        await userRepository.updateUser(existingUser.id, { name: input.name, password: hashedPassword });
-        await userRepository.revokeAllUserTokens(existingUser.id);
+        // Account mai verificato (pre-hijacking): la password dell'account NON viene sostituita,
+        // altrimenti chi registra la stessa email per ultimo sceglierebbe la password che la vittima
+        // attiva confermando il codice. Nome e password restano "in attesa" sul nuovo codice e diventano
+        // attivi solo alla conferma di quel codice (le nuove app inviano anche la password e il server
+        // controlla che sia quella legata al codice).
         let dispatch;
         try {
-          dispatch = await this.issueEmailVerification({ id: existingUser.id, email: existingUser.email, name: input.name });
+          dispatch = await this.issueEmailVerification(
+            { id: existingUser.id, email: existingUser.email, name: input.name },
+            { passwordHash: hashedPassword, name: input.name },
+          );
         } catch (emailError) {
           console.error("❌ Invio email di verifica fallito (account non verificato):", emailError);
           return reply.status(502).send({
@@ -551,9 +560,10 @@ export class AuthController {
       }
 
       const input = validation.data as VerifyEmailInput;
+      // Stessa risposta per codice sbagliato e per password sbagliata: non si rivela quale dei due
       const invalidCode = () => reply.status(400).send({
         success: false,
-        error: "Codice di verifica non valido o scaduto",
+        error: "Codice di verifica non valido o scaduto, oppure password diversa da quella scelta in registrazione",
         code: "INVALID_EMAIL_VERIFICATION_TOKEN",
       });
 
@@ -562,7 +572,27 @@ export class AuthController {
         return invalidCode();
       }
 
-      const userId = await userRepository.consumeEmailVerificationToken(user.id, hashRawToken(input.token));
+      const tokenHash = hashRawToken(input.token);
+      const token = await userRepository.findValidEmailVerificationToken(user.id, tokenHash);
+      if (!token) {
+        await userRepository.recordFailedEmailVerificationAttempt(user.id);
+        return invalidCode();
+      }
+
+      // Password legata a questo codice: quella della registrazione che l'ha generato,
+      // oppure (codici senza password in attesa) quella già sull'account.
+      // Le nuove app la inviano: deve coincidere, così il codice di un'altra registrazione
+      // della stessa email non può attivare la password di qualcun altro.
+      const expectedPasswordHash = token.pending_password_hash ?? user.password;
+      if (input.password !== undefined) {
+        const passwordMatches = await getAuthService().verifyPassword(input.password, expectedPasswordHash);
+        if (!passwordMatches) {
+          await userRepository.recordFailedEmailVerificationAttempt(user.id);
+          return invalidCode();
+        }
+      }
+
+      const userId = await userRepository.consumeEmailVerificationToken(user.id, tokenHash);
       if (!userId) {
         await userRepository.recordFailedEmailVerificationAttempt(user.id);
         return invalidCode();
@@ -571,7 +601,13 @@ export class AuthController {
       await userRepository.updateUser(userId, {
         is_email_verified: true,
         email_verified_at: new Date(),
+        // La password (e il nome) della registrazione legata al codice diventano quelli dell'account
+        ...(token.pending_password_hash ? { password: token.pending_password_hash } : {}),
+        ...(token.pending_name ? { name: token.pending_name } : {}),
       });
+      if (token.pending_password_hash) {
+        await userRepository.revokeAllUserTokens(userId);
+      }
       await userRepository.invalidateEmailVerificationTokens(userId);
 
       return reply.status(200).send({

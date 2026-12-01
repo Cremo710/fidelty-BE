@@ -371,34 +371,52 @@ export class UserRepository {
     }
   }
 
-  async storeEmailVerificationToken(userId: string, tokenHash: string, expiresAt: Date): Promise<void> {
-    const client = await databaseService.getPool().connect();
-
+  /**
+   * Salva un codice di verifica email. Con `pending` il codice porta con sé la password (e il nome)
+   * della registrazione che l'ha generato: diventano attivi solo alla conferma di QUEL codice.
+   * I codici precedenti restano validi fino alla scadenza: ognuno è legato alla propria password,
+   * quindi una nuova registrazione della stessa email non può più "rubare" la conferma altrui.
+   */
+  async storeEmailVerificationToken(
+    userId: string,
+    tokenHash: string,
+    expiresAt: Date,
+    pending: { passwordHash: string; name: string | null } | null = null,
+  ): Promise<void> {
     try {
-      await client.query("BEGIN");
-      await client.query(
+      await databaseService.getPool().query(
         `
-          UPDATE email_verification_tokens
-          SET consumed_at = CURRENT_TIMESTAMP
-          WHERE user_id = $1 AND consumed_at IS NULL
+          INSERT INTO email_verification_tokens (user_id, token_hash, expires_at, pending_password_hash, pending_name)
+          VALUES ($1, $2, $3, $4, $5)
         `,
-        [userId],
+        [userId, tokenHash, expiresAt, pending?.passwordHash ?? null, pending?.name ?? null],
       );
-      await client.query(
-        `
-          INSERT INTO email_verification_tokens (user_id, token_hash, expires_at)
-          VALUES ($1, $2, $3)
-        `,
-        [userId, tokenHash, expiresAt],
-      );
-      await client.query("COMMIT");
     } catch (error) {
-      await client.query("ROLLBACK");
       console.error("Errore nel salvataggio del token di verifica email:", error);
       throw error;
-    } finally {
-      client.release();
     }
+  }
+
+  /** Codice di verifica ancora utilizzabile (non usato, non scaduto, sotto i 5 tentativi). */
+  async findValidEmailVerificationToken(userId: string, tokenHash: string): Promise<{
+    pending_password_hash: string | null;
+    pending_name: string | null;
+  } | null> {
+    const result = await databaseService.getPool().query(
+      `
+        SELECT pending_password_hash, pending_name
+        FROM email_verification_tokens
+        WHERE user_id = $1
+          AND token_hash = $2
+          AND consumed_at IS NULL
+          AND expires_at > CURRENT_TIMESTAMP
+          AND attempts < 5
+        ORDER BY created_at DESC
+        LIMIT 1
+      `,
+      [userId, tokenHash],
+    );
+    return result.rows[0] || null;
   }
 
   async consumeEmailVerificationToken(userId: string, tokenHash: string): Promise<string | null> {

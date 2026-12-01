@@ -204,6 +204,30 @@ describe.skipIf(!testUrl)("integrazione flussi punti (database di test)", () => 
       expect((await history(undefined)).body.data.length).toBe(sameBar.body.data.length);
     });
 
+    it("scontrino diviso: se un amico supererebbe il tetto giornaliero, niente accredito automatico", async () => {
+      const owner = await createUser();
+      const friend = await createUser();
+      await makeFriends(owner.id, friend.id);
+      // L'amico arriva a 5900 punti oggi (tetto predefinito 6000 punti al giorno per utente)
+      for (const amount of [30, 29]) {
+        const credit = await call(
+          (req, rep) => consumptionRequestController.manualCredit(req, rep),
+          { userId: managerId, headers: { "x-bar-id": barId }, body: { userPublicId: friend.publicId, amount } },
+        );
+        expect(credit.statusCode).toBe(201);
+      }
+      expect(await points(friend.id)).toBe(5900);
+
+      // 10 € = 1000 punti, 500 a testa: l'amico arriverebbe a 6400
+      const res = await submitReceipt(owner.id, await createOcrSession(owner.id, { amount: 10 }), [friend.publicId]);
+
+      expect(res.statusCode).toBe(201);
+      expect(res.body.data.status).toBe("pending");
+      expect(res.body.data.signalFlags.map((s: { code: string }) => s.code)).toContain("DAILY_POINTS_CAP");
+      expect(await points(owner.id)).toBe(0);
+      expect(await points(friend.id)).toBe(5900);
+    });
+
     it("rifiuta un partecipante che non è amico, senza accreditare né consumare la sessione", async () => {
       const owner = await createUser();
       const stranger = await createUser();

@@ -60,6 +60,9 @@ export const verifyEmailSchema = z.object({
     .string()
     .trim()
     .regex(/^\d{6}$/, "Il codice di verifica deve contenere 6 cifre"),
+  // Inviata dalle nuove app: deve essere la password scelta nella registrazione legata al codice.
+  // Facoltativa per compatibilità con le app già installate.
+  password: z.string().min(1, "Password obbligatoria").max(256).optional(),
 });
 
 export const resetPasswordConfirmSchema = z.object({

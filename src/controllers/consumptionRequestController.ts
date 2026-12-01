@@ -866,13 +866,49 @@ export class ConsumptionRequestController {
       }
 
       const isRed       = evaluation.status === "red";
-      const isAutoCredit = barCfg.autoCreditEnabled && evaluation.status === "green";
+      let isAutoCredit = barCfg.autoCreditEnabled && evaluation.status === "green";
+      const pointsPreview = Math.round(amount * platformConfig.pointsPerEuro);
+      let participantAllocations: ReturnType<typeof splitPointsEqually>;
+      try {
+        participantAllocations = splitPointsEqually(pointsPreview, participantUserIds);
+        // Il semaforo controlla il tetto giornaliero del solo richiedente. Con lo scontrino diviso
+        // anche ogni amico ha il suo tetto: se qualcuno lo supererebbe, niente accredito automatico
+        // e la richiesta va al barista, che in approvazione ricontrolla gli stessi tetti.
+        // Siamo nella transazione, dopo il lock del locale: due invii non si scavalcano.
+        if (isAutoCredit && participantAllocations.length > 1) {
+          const capViolation = await findDailyCapViolation(client, {
+            barId: bar.id,
+            allocations: participantAllocations.map((a) => ({ userId: a.userId, points: a.pointsAllocated })),
+            maxPointsPerUserPerDay: platformConfig.maxPointsPerUserPerDay,
+            maxPointsPerBarPerDay: platformConfig.maxPointsPerBarPerDay,
+          });
+          if (capViolation) {
+            isAutoCredit = false;
+            evaluation = {
+              status: "yellow",
+              signals: [
+                ...evaluation.signals,
+                {
+                  code: "DAILY_POINTS_CAP",
+                  severity: "review",
+                  reason: capViolation.scope === "bar"
+                    ? "Tetto giornaliero di punti del locale raggiunto: serve l'approvazione."
+                    : "Un partecipante ha raggiunto il tetto giornaliero di punti: serve l'approvazione.",
+                },
+              ],
+            };
+          }
+        }
+      } catch (allocationError) {
+        // Qui la transazione è aperta con i lock del locale: va chiusa e la connessione restituita
+        await client.query("ROLLBACK").catch(() => undefined);
+        releaseClient();
+        throw allocationError;
+      }
       const initialStatus = isRed ? "rejected" : isAutoCredit ? "credited" : "pending";
       const rejectionReason = isRed
         ? (evaluation.signals.find((s) => s.severity === "reject")?.reason ?? "Rifiutato automaticamente.")
         : null;
-      const pointsPreview = Math.round(amount * platformConfig.pointsPerEuro);
-      const participantAllocations = splitPointsEqually(pointsPreview, participantUserIds);
 
       // ── Persist request (+ optional auto-credit) nella stessa transazione ─────
       let created: ConsumptionRequestDTO;
