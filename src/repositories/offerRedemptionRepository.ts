@@ -127,7 +127,8 @@ export class OfferRedemptionRepository {
     return result.rows;
   }
 
-  async listActivityByUserId(userId: string): Promise<OfferRedemptionActivityDTO[]> {
+  /** Riscatti del cliente; con barId solo quelli di un locale (il tetto vale allora per quel locale). */
+  async listActivityByUserId(userId: string, barId: string | null = null): Promise<OfferRedemptionActivityDTO[]> {
     const result = await databaseService.getPool().query(
       `
         SELECT
@@ -143,10 +144,11 @@ export class OfferRedemptionRepository {
         LEFT JOIN utenti u ON u.id = r.user_id
         LEFT JOIN bars b ON b.id = r.bar_id
         WHERE r.user_id = $1
+          AND ($3::varchar IS NULL OR r.bar_id = $3)
         ORDER BY COALESCE(r.redeemed_at, r.frozen_at, r.created_at) DESC
         LIMIT $2
       `,
-      [userId, USER_HISTORY_LIMIT],
+      [userId, USER_HISTORY_LIMIT, barId],
     );
 
     return result.rows;

@@ -205,12 +205,18 @@ export class ConsumptionRequestRepository {
   }
 
   async listPendingByBarId(barId: string): Promise<ConsumptionRequestDTO[]> {
+    // Oltre il tetto si tengono le richieste PIÙ VECCHIE (sono quelle che aspettano da più tempo),
+    // poi si restituiscono dalla più recente come prima
     const query = `
       SELECT *
-      FROM consumption_requests
-      WHERE bar_id = $1 AND status = 'pending'
+      FROM (
+        SELECT *
+        FROM consumption_requests
+        WHERE bar_id = $1 AND status = 'pending'
+        ORDER BY created_at ASC
+        LIMIT $2
+      ) oldest_pending
       ORDER BY created_at DESC
-      LIMIT $2
     `;
 
     const result = await databaseService.getPool().query(query, [barId, BAR_LIST_LIMIT]);
@@ -233,7 +239,8 @@ export class ConsumptionRequestRepository {
     return result.rows;
   }
 
-  async listByRequesterUserId(userId: string): Promise<ConsumptionRequestWithBarDTO[]> {
+  /** Storico del cliente; con barId solo quello di un locale (il tetto vale allora per quel locale). */
+  async listByRequesterUserId(userId: string, barId: string | null = null): Promise<ConsumptionRequestWithBarDTO[]> {
     const query = `
       SELECT
         cr.*,
@@ -247,12 +254,13 @@ export class ConsumptionRequestRepository {
       LEFT JOIN bars b ON b.id = cr.bar_id
       LEFT JOIN consumption_request_participants participant
         ON participant.request_id = cr.id AND participant.user_id = $1
-      WHERE cr.requester_user_id = $1 OR participant.user_id = $1
+      WHERE (cr.requester_user_id = $1 OR participant.user_id = $1)
+        AND ($3::varchar IS NULL OR cr.bar_id = $3)
       ORDER BY cr.created_at DESC
       LIMIT $2
     `;
 
-    const result = await databaseService.getPool().query(query, [userId, USER_HISTORY_LIMIT]);
+    const result = await databaseService.getPool().query(query, [userId, USER_HISTORY_LIMIT, barId]);
     return result.rows;
   }
 

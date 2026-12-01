@@ -18,6 +18,7 @@ import { splitPointsEqually } from "../utils/pointsAllocation.js";
 import { findBarStaffUserIds, isBarStaff } from "../utils/barStaff.js";
 import { DailyPointsCapError, findDailyCapViolation } from "../repositories/dailyPointsRepository.js";
 import { parseManualCreditAmount, parseManualCreditNote } from "../utils/manualCreditInput.js";
+import { DB_BUSY_RETRY_AFTER_SECONDS, isDbPoolTimeout, sendDbBusy } from "../utils/dbErrors.js";
 
 const RECEIPT_IMAGE_RETENTION_DAYS = Number(process.env.RECEIPT_IMAGE_RETENTION_DAYS || 90);
 
@@ -296,9 +297,17 @@ export class ConsumptionRequestController {
         return reply.status(401).send({ success: false, error: "Non autenticato", code: "UNAUTHORIZED" });
       }
 
+      // ?barId= opzionale: lo storico di un locale non viene più tagliato dal tetto globale.
+      // Le vecchie build dell'app non lo inviano e ricevono il feed completo come prima.
+      const rawBarId = (request.query as { barId?: unknown } | undefined)?.barId;
+      if (rawBarId !== undefined && (typeof rawBarId !== "string" || !/^[0-9A-Za-z]{1,40}$/.test(rawBarId))) {
+        return reply.status(400).send({ success: false, error: "barId non valido", code: "VALIDATION_ERROR" });
+      }
+      const barId = typeof rawBarId === "string" ? rawBarId : null;
+
       const [requests, offerRedemptions] = await Promise.all([
-        consumptionRequestRepository.listByRequesterUserId(userId),
-        offerRedemptionRepository.listActivityByUserId(userId),
+        consumptionRequestRepository.listByRequesterUserId(userId, barId),
+        offerRedemptionRepository.listActivityByUserId(userId, barId),
       ]);
 
       return reply.status(200).send({
@@ -954,7 +963,8 @@ export class ConsumptionRequestController {
         }
 
         const consumedResult = await client.query(
-          "UPDATE receipt_ocr_sessions SET consumed_at = NOW() WHERE id = $1 AND consumed_at IS NULL",
+          // Il testo OCR serve solo durante la lettura: una volta usata la sessione non si conserva
+          "UPDATE receipt_ocr_sessions SET consumed_at = NOW(), raw_text = NULL WHERE id = $1 AND consumed_at IS NULL",
           [ocrSession.id],
         );
         if (consumedResult.rowCount !== 1) {
@@ -1053,6 +1063,18 @@ export class ConsumptionRequestController {
         },
       });
     } catch (error) {
+      // Lock del locale occupato oltre lock_timeout (anche prima della transazione principale)
+      // o pool esaurito: è temporaneo, il cliente deve riprovare, non è un errore interno
+      if ((error as any)?.code === "55P03") {
+        return reply.status(503).header("Retry-After", String(DB_BUSY_RETRY_AFTER_SECONDS)).send({
+          success: false,
+          error: "Il locale sta ricevendo molte richieste. Riprova tra qualche secondo.",
+          code: "SERVICE_UNAVAILABLE",
+        });
+      }
+      if (isDbPoolTimeout(error)) {
+        return sendDbBusy(reply);
+      }
       console.error("❌ Errore consumptionRequestController.ts:", error);
       return reply.status(500).send({ success: false, error: "Errore interno del server", code: "CONSUMPTION_REQUEST_ERROR" });
     }

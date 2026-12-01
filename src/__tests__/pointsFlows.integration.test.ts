@@ -177,8 +177,31 @@ describe.skipIf(!testUrl)("integrazione flussi punti (database di test)", () => 
         [owner.id],
       );
       expect(participants.rows.map((row) => row.points_allocated)).toEqual([334, 333, 333]);
-      const session = await db().query("SELECT consumed_at FROM receipt_ocr_sessions WHERE id = $1", [sessionId]);
+      const session = await db().query("SELECT consumed_at, raw_text FROM receipt_ocr_sessions WHERE id = $1", [sessionId]);
       expect(session.rows[0].consumed_at).not.toBeNull();
+      // Il testo letto dallo scontrino non si conserva dopo l'uso della sessione
+      expect(session.rows[0].raw_text).toBeNull();
+    });
+
+    it("lo storico filtrato per locale (?barId=) contiene solo le attività di quel locale", async () => {
+      const owner = await createUser();
+      expect((await submitReceipt(owner.id, await createOcrSession(owner.id))).statusCode).toBe(201);
+      const history = (barFilter: string | undefined) => call(
+        (req, rep) => consumptionRequestController.listForRequester(req, rep),
+        { userId: owner.id, query: barFilter === undefined ? {} : { barId: barFilter } },
+      );
+
+      const sameBar = await history(barId);
+      const otherBar = await history(ulid());
+      const invalid = await history("non valido!");
+
+      expect(sameBar.statusCode).toBe(200);
+      expect(sameBar.body.data.length).toBeGreaterThan(0);
+      expect(sameBar.body.data.every((item: { bar?: { id?: string } }) => item.bar?.id === barId)).toBe(true);
+      expect(otherBar.body.data).toEqual([]);
+      expect(invalid.statusCode).toBe(400);
+      // Senza filtro: feed completo come prima (vecchie build dell'app)
+      expect((await history(undefined)).body.data.length).toBe(sameBar.body.data.length);
     });
 
     it("rifiuta un partecipante che non è amico, senza accreditare né consumare la sessione", async () => {
