@@ -6,6 +6,7 @@ import { platformConfigRepository } from "./platformConfigRepository.js";
 import { splitPointsEqually } from "../utils/pointsAllocation.js";
 import { DailyPointsCapError, findDailyCapViolation } from "./dailyPointsRepository.js";
 import { BAR_LIST_LIMIT, USER_HISTORY_LIMIT } from "../utils/listLimits.js";
+import { findBarStaffUserIds } from "../utils/barStaff.js";
 
 const MAX_CORRECTED_AMOUNT_RATIO = 2;
 
@@ -272,6 +273,8 @@ export class ConsumptionRequestRepository {
     barAddress: string | null;
     barPiva: string;
     correctedAmount?: number | null;
+    /** true solo per chi può creare punti (points.credit_manual): gli altri correggono solo al ribasso */
+    allowAmountIncrease?: boolean;
   }): Promise<ConsumptionRequestDTO> {
     // Letta prima di prendere il client: dentro la transazione non si usa il pool
     const platformConfig = await platformConfigRepository.get();
@@ -309,6 +312,11 @@ export class ConsumptionRequestRepository {
       const finalAmount = (input.correctedAmount != null && input.correctedAmount > 0)
         ? input.correctedAmount
         : originalAmount;
+      // Correggere al rialzo crea punti: solo titolare e co-titolare (come l'accredito manuale).
+      // Il cameriere può solo confermare l'importo o ridurlo. Tolleranza di mezzo centesimo.
+      if (!input.allowAmountIncrease && finalAmount > originalAmount + 0.005) {
+        throw new Error("AMOUNT_INCREASE_NOT_ALLOWED");
+      }
       if (finalAmount > originalAmount * MAX_CORRECTED_AMOUNT_RATIO) {
         throw new Error("CORRECTED_AMOUNT_TOO_HIGH");
       }
@@ -327,6 +335,11 @@ export class ConsumptionRequestRepository {
       // Chi approva non può essere il richiedente né uno dei partecipanti che ricevono punti
       if (existing.requester_user_id === input.processedByUserId || participantIds.includes(input.processedByUserId)) {
         throw new Error("SELF_APPROVAL_NOT_ALLOWED");
+      }
+      // Chi riceve i punti può essere entrato nello staff del locale dopo l'invio della richiesta:
+      // lo staff non guadagna punti nel proprio locale, quindi la richiesta non si approva
+      if ((await findBarStaffUserIds(client, input.barId, participantIds)).length > 0) {
+        throw new Error("RECEIPT_PARTICIPANT_IS_BAR_STAFF");
       }
       const allocations = splitPointsEqually(pointsEarned, participantIds);
 

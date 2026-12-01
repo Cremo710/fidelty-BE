@@ -449,4 +449,72 @@ describe.skipIf(!testUrl)("integrazione flussi punti (database di test)", () => 
       expect(await points(waiter.id)).toBe(1000);
     });
   });
+
+  describe("approvazione del barista", () => {
+    // Accredito automatico spento: ogni scontrino resta in attesa del barista
+    beforeAll(async () => {
+      await db().query(
+        `INSERT INTO bar_config (bar_id, auto_credit_enabled) VALUES ($1, FALSE)
+         ON CONFLICT (bar_id) DO UPDATE SET auto_credit_enabled = FALSE`,
+        [barId],
+      );
+    });
+    afterAll(async () => {
+      await db().query("DELETE FROM bar_config WHERE bar_id = $1", [barId]);
+    });
+
+    const pendingRequest = async (amount = 10) => {
+      const owner = await createUser();
+      const res = await submitReceipt(owner.id, await createOcrSession(owner.id, { amount }));
+      expect(res.body.data.status).toBe("pending");
+      return { owner, requestId: res.body.data.id as string };
+    };
+    const approve = (approverId: string, role: "manager" | "co_manager" | "waiter", requestId: string, correctedAmount?: number) => call(
+      (req, rep) => consumptionRequestController.updateStatus(req, rep),
+      {
+        userId: approverId,
+        barRole: role,
+        headers: { "x-bar-id": barId },
+        params: { id: requestId },
+        body: correctedAmount === undefined ? { status: "approved" } : { status: "approved", correctedAmount },
+      },
+    );
+
+    it("il cameriere non può aumentare l'importo: 403 e nessun punto", async () => {
+      const { owner, requestId } = await pendingRequest(10);
+      const res = await approve(waiter.id, "waiter", requestId, 20);
+      expect(res.statusCode).toBe(403);
+      expect(res.body.code).toBe("AMOUNT_INCREASE_NOT_ALLOWED");
+      expect(await points(owner.id)).toBe(0);
+    });
+
+    it("il cameriere può confermare o ridurre l'importo", async () => {
+      const { owner, requestId } = await pendingRequest(10);
+      const res = await approve(waiter.id, "waiter", requestId, 8);
+      expect(res.statusCode).toBe(200);
+      expect(await points(owner.id)).toBe(800);
+    });
+
+    it("il titolare può aumentare l'importo fino al doppio", async () => {
+      const { owner, requestId } = await pendingRequest(10);
+      const res = await approve(managerId, "manager", requestId, 15);
+      expect(res.statusCode).toBe(200);
+      expect(await points(owner.id)).toBe(1500);
+    });
+
+    it("chi riceve i punti è entrato nello staff dopo l'invio: la richiesta non si approva", async () => {
+      const { owner, requestId } = await pendingRequest(10);
+      await db().query(
+        `INSERT INTO bar_team_members (id, bar_id, user_id, email, role, status, accepted_at)
+         VALUES ($1, $2, $3, $4, 'waiter', 'active', CURRENT_TIMESTAMP)`,
+        [ulid(), barId, owner.id, `late-staff-${owner.id.toLowerCase()}@example.test`],
+      );
+
+      const res = await approve(managerId, "manager", requestId);
+
+      expect(res.statusCode).toBe(409);
+      expect(res.body.code).toBe("RECEIPT_PARTICIPANT_IS_BAR_STAFF");
+      expect(await points(owner.id)).toBe(0);
+    });
+  });
 });

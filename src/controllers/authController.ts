@@ -495,12 +495,24 @@ export class AuthController {
 
       // Il logout non richiede un access token valido (può essere già scaduto):
       // basta presentare il refresh token, che viene revocato insieme alla sua famiglia.
-      const refreshToken = (request.body as { refreshToken?: unknown } | undefined)?.refreshToken;
+      const body = request.body as { refreshToken?: unknown; pushToken?: unknown } | undefined;
+      const refreshToken = body?.refreshToken;
       if (typeof refreshToken === "string" && refreshToken) {
         const decoded = getAuthService().verifyRefreshToken(refreshToken);
         if (decoded) {
           await userRepository.revokeRefreshTokenFamily(refreshToken);
           console.log(`✅ Refresh token revocato per utente: ${decoded.userId}`);
+
+          // Il telefono smette di ricevere le notifiche di questo account (richieste dei clienti,
+          // offerte, inviti al team). Si rimuove solo se il token è di questo utente: chi conosce
+          // il token di un altro telefono non può staccarlo dal suo account.
+          const pushToken = body?.pushToken;
+          if (typeof pushToken === "string" && pushToken.trim() && pushToken.length <= 512) {
+            await databaseService.getPool().query(
+              "DELETE FROM device_push_tokens WHERE token = $1 AND user_id = $2",
+              [pushToken.trim(), decoded.userId],
+            );
+          }
         }
       }
 

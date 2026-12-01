@@ -19,6 +19,7 @@ import { findBarStaffUserIds, isBarStaff } from "../utils/barStaff.js";
 import { DailyPointsCapError, findDailyCapViolation } from "../repositories/dailyPointsRepository.js";
 import { parseManualCreditAmount, parseManualCreditNote } from "../utils/manualCreditInput.js";
 import { DB_BUSY_RETRY_AFTER_SECONDS, isDbPoolTimeout, sendDbBusy } from "../utils/dbErrors.js";
+import { hasBarPermission } from "../utils/barPermissions.js";
 
 const RECEIPT_IMAGE_RETENTION_DAYS = Number(process.env.RECEIPT_IMAGE_RETENTION_DAYS || 90);
 
@@ -1215,6 +1216,8 @@ export class ConsumptionRequestController {
             barAddress: bar.address,
             barPiva: bar.iva,
             correctedAmount: correctedAmount ?? null,
+            // Ruolo calcolato dal guard dei permessi a ogni richiesta (barPermissionGuard)
+            allowAmountIncrease: request.barRole ? hasBarPermission(request.barRole, "points.credit_manual") : false,
           })
         : await consumptionRequestRepository.rejectPendingRequest({
             requestId: id,
@@ -1244,6 +1247,14 @@ export class ConsumptionRequestController {
 
       if (errorMessage === "SELF_APPROVAL_NOT_ALLOWED") {
         return reply.status(403).send({ success: false, error: "Non puoi elaborare una richiesta da cui ricevi punti", code: errorMessage });
+      }
+
+      if (errorMessage === "AMOUNT_INCREASE_NOT_ALLOWED") {
+        return reply.status(403).send({ success: false, error: "Solo il titolare o il co-titolare possono aumentare l'importo", code: errorMessage });
+      }
+
+      if (errorMessage === "RECEIPT_PARTICIPANT_IS_BAR_STAFF") {
+        return reply.status(409).send({ success: false, error: "Chi riceve i punti fa parte dello staff del locale: la richiesta non può essere approvata", code: errorMessage });
       }
 
       if (error instanceof DailyPointsCapError) {
