@@ -17,7 +17,12 @@ const TODAY_WINDOW = (column: string) => `
   ${column} >= date_trunc('day', NOW() AT TIME ZONE 'Europe/Rome') AT TIME ZONE 'Europe/Rome'
   AND ${column} < (date_trunc('day', NOW() AT TIME ZONE 'Europe/Rome') + INTERVAL '1 day') AT TIME ZONE 'Europe/Rome'`;
 
-const AWARDED_AT = "COALESCE(cr.approved_at, cr.created_at)";
+// Equivale a "COALESCE(cr.approved_at, cr.created_at) è oggi", ma senza funzioni sulle colonne:
+// così Postgres può usare gli indici su approved_at e created_at (migrazione 022)
+const AWARDED_TODAY = `(
+  (${TODAY_WINDOW("cr.approved_at")})
+  OR (cr.approved_at IS NULL AND ${TODAY_WINDOW("cr.created_at")})
+)`;
 
 type Queryable = Pick<PoolClient | Pool, "query">;
 
@@ -30,7 +35,7 @@ export async function getUserDailyPoints(db: Queryable, userId: string): Promise
          JOIN consumption_requests cr ON cr.id = p.request_id
          WHERE p.user_id = $1
            AND cr.status IN ('approved', 'credited')
-           AND ${TODAY_WINDOW(AWARDED_AT)}
+           AND ${AWARDED_TODAY}
        ), 0)
        +
        COALESCE((
@@ -38,7 +43,7 @@ export async function getUserDailyPoints(db: Queryable, userId: string): Promise
          FROM consumption_requests cr
          WHERE cr.requester_user_id = $1
            AND cr.status IN ('approved', 'credited')
-           AND ${TODAY_WINDOW(AWARDED_AT)}
+           AND ${AWARDED_TODAY}
            AND NOT EXISTS (SELECT 1 FROM consumption_request_participants p WHERE p.request_id = cr.id)
        ), 0) AS total`,
     [userId],
@@ -52,7 +57,7 @@ export async function getBarDailyPoints(db: Queryable, barId: string): Promise<n
      FROM consumption_requests cr
      WHERE cr.bar_id = $1
        AND cr.status IN ('approved', 'credited')
-       AND ${TODAY_WINDOW(AWARDED_AT)}`,
+       AND ${AWARDED_TODAY}`,
     [barId],
   );
   return Number(result.rows[0]?.total ?? 0);

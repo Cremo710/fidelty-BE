@@ -1,7 +1,16 @@
 import type { FastifyReply, FastifyRequest } from "fastify";
-import { pointsRevocationRepository } from "../repositories/pointsRevocationRepository.js";
+import { PointsRevocationError, pointsRevocationRepository } from "../repositories/pointsRevocationRepository.js";
 import { collectPilotMetrics } from "../scripts/pilotMetrics.js";
 import { isAdmin } from "../utils/admin.js";
+import { isDbPoolTimeout, sendDbBusy } from "../utils/dbErrors.js";
+
+const REVOCATION_ERROR_STATUS: Record<string, number> = {
+  NO_LOYALTY_CARD: 404,
+  REQUEST_NOT_FOR_USER_BAR: 400,
+  REVOCATION_EXCEEDS_ALLOCATION: 409,
+  NOTHING_TO_REVOKE: 409,
+};
+const MAX_REVOCATION_POINTS = 1_000_000;
 
 export class AdminController {
   async revokePoints(request: FastifyRequest, reply: FastifyReply) {
@@ -32,7 +41,7 @@ export class AdminController {
       if (!reason || String(reason).trim().length < 5) {
         return reply.status(400).send({ success: false, error: "reason è obbligatoria (minimo 5 caratteri)", code: "REASON_REQUIRED" });
       }
-      if (!Number.isFinite(pointsAmount) || pointsAmount <= 0) {
+      if (!Number.isInteger(pointsAmount) || pointsAmount < 1 || pointsAmount > MAX_REVOCATION_POINTS) {
         return reply.status(400).send({ success: false, error: "pointsAmount deve essere un intero positivo", code: "INVALID_POINTS_AMOUNT" });
       }
 
@@ -40,13 +49,23 @@ export class AdminController {
         userId,
         barId,
         consumptionRequestId: body.consumptionRequestId || null,
-        pointsAmount: Math.round(pointsAmount),
+        pointsAmount,
         reason: String(reason).trim(),
         revokedByAdminId: adminId,
       });
 
       return reply.status(201).send({ success: true, data: revocation });
     } catch (error) {
+      if (error instanceof PointsRevocationError) {
+        return reply
+          .status(REVOCATION_ERROR_STATUS[error.code] ?? 400)
+          .send({ success: false, error: error.message, code: error.code });
+      }
+      // userId o barId inesistenti (vincolo di chiave esterna)
+      if ((error as { code?: string })?.code === "23503") {
+        return reply.status(404).send({ success: false, error: "Utente o locale inesistente", code: "NOT_FOUND" });
+      }
+      if (isDbPoolTimeout(error)) return sendDbBusy(reply);
       console.error("❌ Errore revoca punti:", error);
       return reply.status(500).send({ success: false, error: "Errore interno del server", code: "REVOKE_POINTS_ERROR" });
     }

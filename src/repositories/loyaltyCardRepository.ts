@@ -178,6 +178,48 @@ export class LoyaltyCardRepository {
       throw error;
     }
   }
+
+  /**
+   * Riepilogo delle carte di più utenti in una sola query (lista amici):
+   * numero di carte e punti disponibili totali (saldo meno punti congelati, mai negativo per carta),
+   * con le stesse regole di findByUserId. Gli utenti senza carte non compaiono nella mappa.
+   */
+  async summarizeByUserIds(
+    userIds: string[],
+  ): Promise<Map<string, { cardsCount: number; totalAvailablePoints: number }>> {
+    const summary = new Map<string, { cardsCount: number; totalAvailablePoints: number }>();
+    if (userIds.length === 0) return summary;
+
+    const result = await databaseService.getPool().query<{
+      user_id: string;
+      cards_count: string;
+      total_available_points: string;
+    }>(
+      `SELECT
+         lc.user_id,
+         COUNT(*) AS cards_count,
+         COALESCE(SUM(GREATEST(lc.points - COALESCE(frozen.frozen_points, 0), 0)), 0) AS total_available_points
+       FROM loyalty_cards lc
+       INNER JOIN bars b ON b.id = lc.bar_id
+       LEFT JOIN (
+         SELECT user_id, bar_id, SUM(points_amount)::int AS frozen_points
+         FROM offer_redemptions
+         WHERE status = 'frozen' AND expires_at > CURRENT_TIMESTAMP AND user_id = ANY($1::varchar[])
+         GROUP BY user_id, bar_id
+       ) frozen ON frozen.user_id = lc.user_id AND frozen.bar_id = lc.bar_id
+       WHERE lc.user_id = ANY($1::varchar[])
+       GROUP BY lc.user_id`,
+      [userIds],
+    );
+
+    for (const row of result.rows) {
+      summary.set(row.user_id, {
+        cardsCount: Number(row.cards_count) || 0,
+        totalAvailablePoints: Number(row.total_available_points) || 0,
+      });
+    }
+    return summary;
+  }
 }
 
 // Istanza singleton del repository

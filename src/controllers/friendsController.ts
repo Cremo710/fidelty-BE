@@ -2,6 +2,7 @@ import { FastifyRequest, FastifyReply } from "fastify";
 import { databaseService } from "../services/databaseService.js";
 import { userRepository } from "../repositories/userRepository.js";
 import { friendshipRepository } from "../repositories/friendshipRepository.js";
+import { loyaltyCardRepository } from "../repositories/loyaltyCardRepository.js";
 import { isDbPoolTimeout, sendDbBusy } from "../utils/dbErrors.js";
 
 class FriendsController {
@@ -118,18 +119,8 @@ class FriendsController {
 
       const friends = await friendshipRepository.listFriends(userId);
 
-      const cardsByUser = await Promise.all(
-        friends.map(async (friend) => {
-          const cards = await databaseService.getUserLoyaltyCards(friend.id);
-          return {
-            friendId: friend.id,
-            cardsCount: cards.length,
-            totalAvailablePoints: cards.reduce((sum, card) => sum + (card.availablePoints || 0), 0),
-          };
-        }),
-      );
-
-      const cardsMap = new Map(cardsByUser.map((item) => [item.friendId, item]));
+      // Una sola query per tutti gli amici (prima: una query per ogni amico)
+      const cardsMap = await loyaltyCardRepository.summarizeByUserIds(friends.map((friend) => friend.id));
 
       return reply.status(200).send({
         success: true,
@@ -140,6 +131,7 @@ class FriendsController {
         })),
       });
     } catch (error) {
+      if (isDbPoolTimeout(error)) return sendDbBusy(reply);
       console.error("❌ Errore getFriends:", error);
       return reply.status(500).send({ success: false, error: "Errore interno", code: "FRIENDS_ERROR" });
     }
