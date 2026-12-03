@@ -3,6 +3,7 @@ const { Pool } = pkg;
 
 import { runMigrations } from "../migrations/runner.js";
 import { loyaltyCardRepository } from "../repositories/loyaltyCardRepository.js";
+import { isDatabaseSslDisableAllowed } from "../utils/serverPolicy.js";
 
 export class DatabaseService {
   private pool: pkg.Pool;
@@ -16,11 +17,12 @@ export class DatabaseService {
       );
     }
 
-    // DATABASE_SSL=disable serve solo al Postgres locale della CI (senza certificato).
-    // In produzione è vietato: la connessione a Neon deve restare cifrata e verificata.
+    // DATABASE_SSL=disable serve solo al Postgres locale (sviluppo e CI, senza certificato).
+    // In produzione è vietato, e senza NODE_ENV si assume produzione (come in index.ts):
+    // la connessione a Neon deve restare cifrata e verificata.
     const sslDisabled = process.env.DATABASE_SSL === "disable";
-    if (sslDisabled && process.env.NODE_ENV === "production") {
-      throw new Error("DATABASE_SSL=disable non è ammesso con NODE_ENV=production");
+    if (sslDisabled && !isDatabaseSslDisableAllowed()) {
+      throw new Error("DATABASE_SSL=disable è ammesso solo con NODE_ENV=development o test");
     }
 
     this.pool = new Pool({

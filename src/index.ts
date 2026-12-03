@@ -28,9 +28,7 @@ import { barTeamController } from "./controllers/barTeamController.js";
 import { requireBarPermission } from "./utils/barPermissionGuard.js";
 import { getSocialAuthPublicConfig } from "./services/socialAuthService.js";
 import { bodyEmail, buildRateLimitedError, createAuthLimitGuard, isAuthFailure } from "./utils/authRateLimit.js";
-import pg from "pg";
-
-const { Client } = pg;
+import { getAllowedCorsOrigins, resolveNodeEnv, routeForLog } from "./utils/serverPolicy.js";
 
 // ==================== CONFIGURATION ====================
 
@@ -45,23 +43,10 @@ type ServerConfig = {
 const CONFIG: ServerConfig = {
   port: Number(process.env.PORT || 4000),
   host: process.env.HOST || "0.0.0.0",
-  // Default sicuro: senza NODE_ENV si assume produzione (lo script dev imposta già "development")
-  nodeEnv: (process.env.NODE_ENV as ServerConfig["nodeEnv"]) || "production",
+  // Default sicuro: senza NODE_ENV (o con un valore sconosciuto) si assume produzione.
+  // Stessa regola usata da databaseService per DATABASE_SSL (utils/serverPolicy.ts).
+  nodeEnv: resolveNodeEnv(process.env.NODE_ENV),
 };
-
-function getAllowedCorsOrigins(): RegExp[] {
-  const configuredOrigins = (process.env.CORS_ALLOWED_ORIGINS || "")
-    .split(",")
-    .map((origin) => origin.trim())
-    .filter(Boolean)
-    .map((origin) => new RegExp(`^${origin.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`));
-
-  return [
-    /^https?:\/\/localhost(:\d+)?$/,
-    /^https?:\/\/127\.0\.0\.1(:\d+)?$/,
-    ...configuredOrigins,
-  ];
-}
 
 /**
  * Numero di proxy fidati davanti al server (Render). Con `trustProxy: true` Fastify prende come
@@ -124,7 +109,7 @@ async function createServer(): Promise<FastifyInstance> {
         return cb(null, true);
       }
 
-      const allowedOrigins = getAllowedCorsOrigins();
+      const allowedOrigins = getAllowedCorsOrigins(process.env.CORS_ALLOWED_ORIGINS);
 
       if (allowedOrigins.some((re) => re.test(origin))) {
         return cb(null, true);
@@ -219,9 +204,6 @@ async function createServer(): Promise<FastifyInstance> {
     status: "online",
     environment: CONFIG.nodeEnv,
   }));
-
-  // Database connection test
-  testDatabaseConnection();
 
   // ==================== AUTH ENDPOINTS ====================
 
@@ -387,7 +369,11 @@ async function createServer(): Promise<FastifyInstance> {
   });
 
   // Create a new offer
-  app.post("/api/bar/offers", { onRequest: [authenticateToken, requireBarPermission("offers.edit")] }, async (request, reply) => {
+  // Una nuova offerta manda una notifica push a tutti i clienti del locale: limite per utente
+  app.post("/api/bar/offers", {
+    onRequest: [authenticateToken, requireBarPermission("offers.edit")],
+    config: { rateLimit: { max: 20, timeWindow: "1 hour", keyGenerator: userRateKey } },
+  }, async (request, reply) => {
     return offerController.createOffer(request, reply);
   });
 
@@ -433,7 +419,11 @@ async function createServer(): Promise<FastifyInstance> {
   // ==================== FRIENDS ENDPOINTS ====================
 
   // Add a friend by public_id
-  app.post("/api/friends/add", { onRequest: [authenticateToken] }, async (request, reply) => {
+  // Ogni richiesta di amicizia notifica un altro utente: limite per utente, non per IP
+  app.post("/api/friends/add", {
+    onRequest: [authenticateToken],
+    config: { rateLimit: { max: 30, timeWindow: "1 hour", keyGenerator: userRateKey } },
+  }, async (request, reply) => {
     return friendsController.addFriend(request, reply);
   });
 
@@ -604,33 +594,6 @@ async function createServer(): Promise<FastifyInstance> {
 // ==================== HELPER FUNCTIONS ====================
 
 /**
- * Test database connection
- */
-function testDatabaseConnection(): void {
-  const client = new Client({
-    connectionString: process.env.DATABASE_URL,
-    ssl: { rejectUnauthorized: false },
-  });
-
-  client
-    .connect()
-    .then(() => {
-      console.log("✅ Connessione al database OK");
-      return client.query("SELECT NOW()");
-    })
-    .then((res: any) => {
-      console.log(`📅 Database time: ${res.rows[0].now}`);
-      client.end();
-    })
-    .catch((err: any) => {
-      console.error("❌ Errore di connessione al database:", err.message);
-      if (!process.env.DATABASE_URL) {
-        console.error("⚠️  DATABASE_URL non definita");
-      }
-    });
-}
-
-/**
  * Setup request/response logging and error handling
  */
 function setupHooks(app: FastifyInstance): void {
@@ -641,7 +604,8 @@ function setupHooks(app: FastifyInstance): void {
   }
 
   app.addHook("onError", (request, reply, error) => {
-    console.error(`❌ [${request.method} ${request.url}] ${error.message}`);
+    // Solo lo schema della rotta: la query string può contenere coordinate, indirizzi, public_id
+    console.error(`❌ [${request.method} ${routeForLog(request)}] ${error.message}`);
   });
 }
 
