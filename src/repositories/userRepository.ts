@@ -5,6 +5,13 @@ import { generateUniquePublicId, PUBLIC_ID_MAX_ATTEMPTS } from "../utils/publicI
 import { summarizeBody } from "../utils/socialAuthDiagnostics.js";
 import { hashRefreshToken } from "../utils/refreshTokenPolicy.js";
 
+/** Email già registrata con maiuscole/minuscole diverse (indice unico su lower(email), migrazione 024). */
+function isEmailCaseCollision(error: unknown): boolean {
+  if (typeof error !== "object" || error === null) return false;
+  const candidate = error as { code?: unknown; constraint?: unknown };
+  return candidate.code === "23505" && candidate.constraint === "uidx_utenti_email_lower";
+}
+
 function isPublicIdCollision(error: unknown): boolean {
   if (typeof error !== "object" || error === null) return false;
   const candidate = error as { code?: unknown; constraint?: unknown };
@@ -151,6 +158,7 @@ export class UserRepository {
         await client.query("ROLLBACK TO SAVEPOINT create_user_public_id");
         await client.query("RELEASE SAVEPOINT create_user_public_id");
         if (isPublicIdCollision(error)) continue;
+        if (isEmailCaseCollision(error)) return null;
         throw error;
       }
     }
@@ -167,7 +175,11 @@ export class UserRepository {
    */
   async findByEmail(email: string): Promise<UserDTO | null> {
     try {
-      const query = "SELECT * FROM utenti WHERE LOWER(email) = LOWER($1)";
+      // Con dati storici possono esistere due righe che differiscono solo per le maiuscole:
+      // si sceglie in modo stabile quella scritta esattamente così, poi la più vecchia.
+      const query = `SELECT * FROM utenti WHERE LOWER(email) = LOWER($1)
+        ORDER BY (email = $1) DESC, created_at ASC, id ASC
+        LIMIT 1`;
       const result = await databaseService.getPool().query(query, [email]);
       return result.rows[0] || null;
     } catch (error) {

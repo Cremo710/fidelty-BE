@@ -217,7 +217,7 @@ export class SemaphoreService {
            ON i.vat_number = s.vat_number
           AND i.receipt_date = s.receipt_date
           AND regexp_replace(i.doc_id, '^[0-9]{4}-', '') = regexp_replace(s.doc_id, '^[0-9]{4}-', '')
-          AND i.session_id <> s.id
+          AND i.session_id IS DISTINCT FROM s.id
          WHERE s.id = $1
          LIMIT 1`,
         [input.ocrSessionId],

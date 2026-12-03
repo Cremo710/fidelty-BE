@@ -42,20 +42,38 @@ export interface LoyaltyPointsSnapshot {
   availablePoints: number;
 }
 
+export type RedemptionExpiryScope =
+  | { userId: string; barId?: string }
+  | { redemptionId: string };
+
 export class OfferRedemptionRepository {
-  async expireStaleRedemptions(executor: Queryable = databaseService.getPool()): Promise<number> {
-    const result = await executor.query(`
+  /**
+   * Segna come scaduti i riscatti congelati oltre la scadenza, solo per l'utente (ed eventualmente
+   * il locale) o il riscatto indicati. Prima l'UPDATE toccava tutta la piattaforma a ogni richiesta.
+   * Le letture dei punti congelati filtrano già expires_at > now, quindi un riscatto scaduto non
+   * ancora aggiornato non blocca punti a nessuno.
+   */
+  async expireStaleRedemptions(
+    scope: RedemptionExpiryScope,
+    executor: Queryable = databaseService.getPool(),
+  ): Promise<number> {
+    const byRedemption = "redemptionId" in scope;
+    const result = await executor.query(
+      `
       WITH expired AS (
         UPDATE offer_redemptions
         SET status = 'expired', updated_at = CURRENT_TIMESTAMP
         WHERE status = 'frozen' AND expires_at <= CURRENT_TIMESTAMP
+          AND ${byRedemption ? "id = $1" : "user_id = $1 AND ($2::varchar IS NULL OR bar_id = $2)"}
         RETURNING id
       )
       INSERT INTO offer_redemption_events (redemption_id, event_type, metadata)
       SELECT id, 'expired', jsonb_build_object('reason', 'ttl_elapsed')
       FROM expired
       RETURNING redemption_id
-    `);
+    `,
+      byRedemption ? [scope.redemptionId] : [scope.userId, scope.barId ?? null],
+    );
 
     return result.rowCount || 0;
   }

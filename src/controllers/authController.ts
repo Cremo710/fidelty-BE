@@ -407,14 +407,27 @@ export class AuthController {
           });
         }
 
-        const activeInFamily = await client.query(
-          "SELECT 1 FROM refresh_tokens WHERE family_id = $1 AND revoked = false LIMIT 1",
+        const family = await client.query<{ started_at: Date | null; has_active: boolean | null }>(
+          `SELECT MIN(created_at) AS started_at, bool_or(NOT revoked) AS has_active
+           FROM refresh_tokens WHERE family_id = $1`,
           [storedToken.family_id],
         );
         const decision = decideRefresh(storedToken, {
           now: Date.now(),
-          familyHasActiveToken: (activeInFamily.rowCount ?? 0) > 0,
+          familyHasActiveToken: family.rows[0]?.has_active === true,
+          familyStartedAt: family.rows[0]?.started_at ?? null,
         });
+
+        if (decision.action === "expire_family") {
+          // Sessione troppo vecchia: si chiude e si torna al login (l'app tratta il 401 come sessione scaduta)
+          await client.query("UPDATE refresh_tokens SET revoked = true WHERE family_id = $1 AND revoked = false", [storedToken.family_id]);
+          await client.query("COMMIT");
+          return reply.status(401).send({
+            success: false,
+            error: "Sessione scaduta. Esegui di nuovo il login.",
+            code: decision.code,
+          });
+        }
 
         if (decision.action === "reject_and_revoke_family") {
           // Un token già sostituito è stato riusato: chi lo presenta potrebbe averlo rubato
@@ -441,6 +454,14 @@ export class AuthController {
             await client.query(
               "UPDATE refresh_tokens SET revoked = true, rotated_at = NOW() WHERE id = $1",
               [storedToken.id],
+            );
+          } else {
+            // Token appena ruotato ripresentato (risposta di refresh persa): il successore emesso
+            // prima non è mai arrivato al client e viene sostituito da quello nuovo, così nella
+            // famiglia resta sempre un solo token attivo.
+            await client.query(
+              "UPDATE refresh_tokens SET revoked = true, rotated_at = NOW() WHERE family_id = $1 AND revoked = false",
+              [storedToken.family_id],
             );
           }
           newRefreshToken = authService.generateRefreshToken(user.id, user.email);

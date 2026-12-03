@@ -62,7 +62,7 @@ export class OfferRedemptionController {
         return reply.status(400).send({ success: false, error: "barId mancante", code: "MISSING_BAR_ID" });
       }
 
-      await offerRedemptionRepository.expireStaleRedemptions();
+      await offerRedemptionRepository.expireStaleRedemptions({ userId, barId });
 
       const [pointsSnapshot, activeRedemptions] = await Promise.all([
         offerRedemptionRepository.getUserBarPointsSnapshot(userId, barId),
@@ -103,7 +103,7 @@ export class OfferRedemptionController {
       }
 
       await client.query("BEGIN");
-      await offerRedemptionRepository.expireStaleRedemptions(client);
+      await offerRedemptionRepository.expireStaleRedemptions({ userId }, client);
 
       const offer = await offerRepository.findById(offerId, client);
       if (!offer || !offer.is_active) {
@@ -259,7 +259,7 @@ export class OfferRedemptionController {
         return reply.status(400).send({ success: false, error: "redemptionId mancante", code: "MISSING_REDEMPTION_ID" });
       }
 
-      await offerRedemptionRepository.expireStaleRedemptions();
+      await offerRedemptionRepository.expireStaleRedemptions({ redemptionId });
       const redemption = await offerRedemptionRepository.findById(databaseService.getPool(), redemptionId);
 
       if (!redemption) {
@@ -322,7 +322,7 @@ export class OfferRedemptionController {
       client = tx;
       await tx.query("BEGIN");
       inTransaction = true;
-      await offerRedemptionRepository.expireStaleRedemptions(tx);
+      await offerRedemptionRepository.expireStaleRedemptions({ redemptionId: payload.redemptionId }, tx);
 
       const redemption = await offerRedemptionRepository.findByIdForUpdate(tx, payload.redemptionId);
       if (!redemption) {

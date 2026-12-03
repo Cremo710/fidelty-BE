@@ -307,6 +307,9 @@ export class ConsumptionRequestController {
       }
       const barId = typeof rawBarId === "string" ? rawBarId : null;
 
+      // Lo storico mostra lo stato dei riscatti: quelli scaduti dell'utente vanno aggiornati prima
+      await offerRedemptionRepository.expireStaleRedemptions({ userId, ...(barId ? { barId } : {}) });
+
       const [requests, offerRedemptions] = await Promise.all([
         consumptionRequestRepository.listByRequesterUserId(userId, barId),
         offerRedemptionRepository.listActivityByUserId(userId, barId),

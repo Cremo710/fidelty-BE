@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createHash } from "crypto";
-import { decideRefresh, hashRefreshToken, REFRESH_ROTATION_GRACE_MS } from "../utils/refreshTokenPolicy.js";
+import { decideRefresh, hashRefreshToken, REFRESH_FAMILY_MAX_AGE_MS, REFRESH_ROTATION_GRACE_MS } from "../utils/refreshTokenPolicy.js";
 
 const NOW = Date.parse("2026-11-22T12:00:00Z");
 
@@ -45,5 +45,30 @@ describe("decideRefresh", () => {
     const rotatedAt = new Date(NOW - 1_000).toISOString();
     expect(decideRefresh({ revoked: true, rotated_at: rotatedAt }, { now: NOW, familyHasActiveToken: true }))
       .toEqual({ action: "accept" });
+  });
+});
+
+describe("decideRefresh: età massima della sessione", () => {
+  const old = new Date(NOW - REFRESH_FAMILY_MAX_AGE_MS - 1);
+  const recent = new Date(NOW - REFRESH_FAMILY_MAX_AGE_MS + 60_000);
+
+  it("chiude una sessione più vecchia del massimo, anche con il token attivo", () => {
+    expect(decideRefresh({ revoked: false, rotated_at: null }, { now: NOW, familyHasActiveToken: true, familyStartedAt: old }))
+      .toEqual({ action: "expire_family", code: "REFRESH_SESSION_EXPIRED" });
+  });
+
+  it("accetta una sessione appena sotto il massimo", () => {
+    expect(decideRefresh({ revoked: false, rotated_at: null }, { now: NOW, familyHasActiveToken: true, familyStartedAt: recent }))
+      .toEqual({ action: "accept" });
+  });
+
+  it("un token revocato da logout resta un semplice rifiuto anche se la sessione è vecchia", () => {
+    expect(decideRefresh({ revoked: true, rotated_at: null }, { now: NOW, familyHasActiveToken: false, familyStartedAt: old }))
+      .toEqual({ action: "reject", code: "REVOKED_REFRESH_TOKEN" });
+  });
+
+  it("accetta la data letta da pg come stringa", () => {
+    expect(decideRefresh({ revoked: false, rotated_at: null }, { now: NOW, familyHasActiveToken: true, familyStartedAt: old.toISOString() }))
+      .toEqual({ action: "expire_family", code: "REFRESH_SESSION_EXPIRED" });
   });
 });
