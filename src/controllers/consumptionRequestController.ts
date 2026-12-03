@@ -13,7 +13,7 @@ import { semaphoreService } from "../services/semaphoreService.js";
 import { databaseService } from "../services/databaseService.js";
 import { extractDocId, extractReceiptFields } from "../services/visionOcrService.js";
 import { isValidItalianVatNumber, validateReceiptOcr } from "../services/receiptValidation.js";
-import { deleteCloudinaryImageByUrl, getSignedCloudinaryUrl, uploadReceiptImage } from "../utils/imageUpload.js";
+import { checkImageContent, deleteCloudinaryImageByUrl, getSignedCloudinaryUrl, uploadReceiptImage } from "../utils/imageUpload.js";
 import { splitPointsEqually } from "../utils/pointsAllocation.js";
 import { findBarStaffUserIds, isBarStaff } from "../utils/barStaff.js";
 import { DailyPointsCapError, findDailyCapViolation } from "../repositories/dailyPointsRepository.js";
@@ -401,6 +401,11 @@ export class ConsumptionRequestController {
 
       if (!imageBuffer || imageBuffer.length === 0) {
         return reply.status(400).send({ success: false, error: "Immagine scontrino mancante", code: "MISSING_RECEIPT_IMAGE" });
+      }
+
+      const imageContentError = await checkImageContent(imageBuffer);
+      if (imageContentError) {
+        return reply.status(400).send({ success: false, ...imageContentError });
       }
 
       // ── Valida bar ─────────────────────────────────────────────────────────

@@ -2,7 +2,7 @@ import { FastifyRequest, FastifyReply } from "fastify";
 import { businessRequestRepository } from "../repositories/businessRequestRepository.js";
 import { barRepository } from "../repositories/barRepository.js";
 import { userRepository, EmailExistsError } from "../repositories/userRepository.js";
-import { uploadDocument, uploadOptimizedImage, isDocumentFile, isFileSizeValid, isImageFile, getSignedCloudinaryUrl } from "../utils/imageUpload.js";
+import { uploadDocument, uploadOptimizedImage, isDocumentFile, isFileSizeValid, isImageFile, getSignedCloudinaryUrl, checkImageContent } from "../utils/imageUpload.js";
 import { databaseService } from "../services/databaseService.js";
 import { emailService } from "../services/emailService.js";
 import { getAuthService } from "../services/authService.js";
@@ -208,6 +208,19 @@ export class BusinessRequestController {
     if (imageValidationError) {
       await reply.status(400).send({ success: false, error: imageValidationError });
       return null;
+    }
+
+    for (const [buffer, fieldLabel] of [
+      [coverBuffer, "Cover"],
+      [logoBuffer, "Logo"],
+      [cardBackgroundBuffer, "Sfondo card"],
+    ] as const) {
+      if (!buffer) continue;
+      const contentError = await checkImageContent(buffer);
+      if (contentError) {
+        await reply.status(400).send({ success: false, error: `${fieldLabel}: ${contentError.error}`, code: contentError.code });
+        return null;
+      }
     }
 
     // Upload documento

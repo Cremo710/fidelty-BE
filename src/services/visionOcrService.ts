@@ -9,6 +9,7 @@
 
 import ImageAnnotatorClient from "@google-cloud/vision";
 import sharp from "sharp";
+import { MAX_IMAGE_PIXELS } from "../utils/imageUpload.js";
 
 // ─── Tipi pubblici ─────────────────────────────────────────────────────────
 
@@ -77,7 +78,7 @@ function getVisionClient(): InstanceType<typeof ImageAnnotatorClient.ImageAnnota
 // ─── Pre-processing immagine ────────────────────────────────────────────────
 
 async function preprocessImage(buffer: Buffer): Promise<Buffer> {
-  return sharp(buffer)
+  return sharp(buffer, { limitInputPixels: MAX_IMAGE_PIXELS })
     .resize({ width: 1600, withoutEnlargement: true })
     .grayscale()
     .normalize()

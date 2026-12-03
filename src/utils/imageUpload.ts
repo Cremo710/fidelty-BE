@@ -8,6 +8,37 @@ cloudinary.config({
   api_secret: process.env.CLOUDINARY_API_SECRET,
 });
 
+/**
+ * Massimo di pixel accettati in ingresso. Un PNG di pochi KB può dichiarare 16.000 × 16.000 pixel:
+ * decodificarlo occupa centinaia di MB, e pochi caricamenti in parallelo esauriscono la memoria.
+ * 50 Mpx coprono le foto da 48 Mpx dei telefoni.
+ */
+export const MAX_IMAGE_PIXELS = 50_000_000;
+
+export type ImageContentError = { code: "INVALID_FILE_TYPE" | "IMAGE_TOO_LARGE"; error: string };
+
+/**
+ * Controlla il contenuto reale prima di qualsiasi elaborazione: firma del file (non il MIME dichiarato)
+ * e dimensioni lette dall'intestazione, senza decodificare l'immagine.
+ */
+export async function checkImageContent(buffer: Buffer): Promise<ImageContentError | null> {
+  if (!hasImageSignature(buffer)) {
+    return { code: "INVALID_FILE_TYPE", error: "Il file non è un'immagine PNG, JPEG o WebP" };
+  }
+  try {
+    const { width, height } = await sharp(buffer, { limitInputPixels: false }).metadata();
+    if (!width || !height) {
+      return { code: "INVALID_FILE_TYPE", error: "Immagine non leggibile" };
+    }
+    if (width * height > MAX_IMAGE_PIXELS) {
+      return { code: "IMAGE_TOO_LARGE", error: "Immagine troppo grande: massimo 50 megapixel" };
+    }
+  } catch {
+    return { code: "INVALID_FILE_TYPE", error: "Immagine non leggibile" };
+  }
+  return null;
+}
+
 const ACCEPTED_MIME_TYPES = new Set([
   "image/png",
   "image/jpeg",
@@ -42,7 +73,7 @@ export async function uploadOptimizedImage(
 ): Promise<{ secure_url: string; public_id: string }> {
   try {
     // Ottimizza con sharp prima di caricare
-    const optimizedBuffer = await sharp(bufferFile)
+    const optimizedBuffer = await sharp(bufferFile, { limitInputPixels: MAX_IMAGE_PIXELS })
       .resize(1200, 675, {
         fit: "inside",
         withoutEnlargement: true,
@@ -88,7 +119,7 @@ export async function uploadReceiptImage(
   deliveryType: "upload" | "authenticated" = "authenticated"
 ): Promise<{ secure_url: string; public_id: string }> {
   try {
-    const optimizedBuffer = await sharp(bufferFile)
+    const optimizedBuffer = await sharp(bufferFile, { limitInputPixels: MAX_IMAGE_PIXELS })
       .rotate()
       .resize({ width: 1200, withoutEnlargement: true })
       .jpeg({ quality: 80, mozjpeg: true })

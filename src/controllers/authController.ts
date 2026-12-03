@@ -4,7 +4,7 @@ import { getAuthService } from "../services/authService.js";
 import { userRepository, EmailExistsError } from "../repositories/userRepository.js";
 import { emailService } from "../services/emailService.js";
 import { databaseService } from "../services/databaseService.js";
-import { saveAndOptimizeImage, isImageFile, isFileSizeValid } from "../utils/imageUpload.js";
+import { saveAndOptimizeImage, isImageFile, isFileSizeValid, checkImageContent } from "../utils/imageUpload.js";
 import {
   validateEmailRequestInput,
   validateVerifyEmailInput,
@@ -845,6 +845,11 @@ export class AuthController {
 
       if (!isFileSizeValid(fileBuffer.length)) {
         return reply.status(400).send({ success: false, error: "File troppo grande (massimo 5MB)", code: "FILE_TOO_LARGE" });
+      }
+
+      const imageContentError = await checkImageContent(fileBuffer);
+      if (imageContentError) {
+        return reply.status(400).send({ success: false, ...imageContentError });
       }
 
       const imageUrl = await saveAndOptimizeImage(fileBuffer, fileName, "fidelty/profiles");

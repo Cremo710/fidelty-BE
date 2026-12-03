@@ -7,7 +7,7 @@ import {
   validateBarUpdateInput,
   type BarRegistrationInput,
 } from "../validators/barValidator.js";
-import { saveAndOptimizeImage, isImageFile, isFileSizeValid } from "../utils/imageUpload.js";
+import { saveAndOptimizeImage, isImageFile, isFileSizeValid, checkImageContent } from "../utils/imageUpload.js";
 import { offerRepository } from "../repositories/offerRepository.js";
 import { openingHoursRepository } from "../repositories/openingHoursRepository.js";
 import { validateCreateOfferInput } from "../validators/offerValidator.js";
@@ -198,6 +198,10 @@ export class BarController {
             error: "Immagine card troppo grande (massimo 5MB)",
             code: "FILE_TOO_LARGE",
           });
+        }
+        const cardBgContentError = await checkImageContent(cardBgFileBuffer);
+        if (cardBgContentError) {
+          return reply.status(400).send({ success: false, ...cardBgContentError });
         }
         try {
           cardBgImageUrl = await saveAndOptimizeImage(cardBgFileBuffer, cardBgFileName);
@@ -396,6 +400,10 @@ export class BarController {
         if (!isFileSizeValid(coverFileBuffer.length)) {
           return reply.status(400).send({ success: false, error: "File troppo grande (massimo 5MB)", code: "FILE_TOO_LARGE" });
         }
+        const coverContentError = await checkImageContent(coverFileBuffer);
+        if (coverContentError) {
+          return reply.status(400).send({ success: false, ...coverContentError });
+        }
         try {
           updates.image = await saveAndOptimizeImage(coverFileBuffer, coverFileName);
         } catch (err) {
@@ -411,6 +419,10 @@ export class BarController {
         }
         if (!isFileSizeValid(logoFileBuffer.length)) {
           return reply.status(400).send({ success: false, error: "File troppo grande (massimo 5MB)", code: "FILE_TOO_LARGE" });
+        }
+        const logoContentError = await checkImageContent(logoFileBuffer);
+        if (logoContentError) {
+          return reply.status(400).send({ success: false, ...logoContentError });
         }
         try {
           updates.logo = await saveAndOptimizeImage(logoFileBuffer, logoFileName, "fidelty/logos");
