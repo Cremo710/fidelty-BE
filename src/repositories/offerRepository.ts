@@ -75,7 +75,10 @@ export class OfferRepository {
   async getOffersByBarId(barId: string): Promise<OfferDTO[]> {
     try {
       const query = `
-        SELECT * FROM offers WHERE bar_id = $1 AND deleted_at IS NULL ORDER BY created_at ASC
+        SELECT o.* FROM offers o
+        JOIN bars b ON b.id = o.bar_id AND b.deleted_at IS NULL
+        WHERE o.bar_id = $1 AND o.deleted_at IS NULL
+        ORDER BY o.created_at ASC
       `;
       const result = await databaseService.getPool().query(query, [barId]);
       return result.rows || [];
@@ -104,7 +107,10 @@ export class OfferRepository {
     executor: Pick<PoolClient, "query"> | Pool = databaseService.getPool(),
   ): Promise<OfferDTO | null> {
     try {
-      const query = "SELECT * FROM offers WHERE id = $1 AND deleted_at IS NULL LIMIT 1";
+      // Un'offerta di un locale eliminato non è più riscattabile
+      const query = `SELECT o.* FROM offers o
+        JOIN bars b ON b.id = o.bar_id AND b.deleted_at IS NULL
+        WHERE o.id = $1 AND o.deleted_at IS NULL LIMIT 1`;
       const result = await executor.query(query, [id]);
       return result.rows[0] || null;
     } catch (error) {

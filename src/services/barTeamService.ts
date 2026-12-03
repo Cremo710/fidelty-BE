@@ -79,7 +79,7 @@ export class BarTeamService {
          tm.created_at AS "createdAt", tm.expires_at AS "expiresAt",
          b.name AS "barName", inviter.name AS "invitedByName"
        FROM bar_team_members tm
-       JOIN bars b ON b.id = tm.bar_id
+       JOIN bars b ON b.id = tm.bar_id AND b.deleted_at IS NULL
        LEFT JOIN utenti inviter ON inviter.id = tm.invited_by_user_id
        WHERE lower(tm.email) = $1 AND tm.status = 'pending' AND tm.expires_at > CURRENT_TIMESTAMP
        ORDER BY tm.created_at DESC`,
@@ -186,8 +186,12 @@ export class BarTeamService {
         status: string;
         expires_at: Date;
       }>(
-        `SELECT id, bar_id, email, role, status, expires_at FROM bar_team_members
-         WHERE id = $1 FOR UPDATE`,
+        // L'invito di un locale eliminato non si può più accettare
+        `SELECT tm.id, tm.bar_id, tm.email, tm.role, tm.status, tm.expires_at
+         FROM bar_team_members tm
+         JOIN bars b ON b.id = tm.bar_id AND b.deleted_at IS NULL
+         WHERE tm.id = $1
+         FOR UPDATE OF tm`,
         [invitationId],
       );
       const invite = result.rows[0];

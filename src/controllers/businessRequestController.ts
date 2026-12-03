@@ -57,6 +57,42 @@ export class BusinessRequestController {
   // ---------------------------------------------------------------------------
 
   /** Parsifica il body multipart e restituisce campi testuali + buffer file. */
+  /**
+   * Lunghezza massima dei campi testuali (gli stessi limiti del profilo bar dove esistono).
+   * Un campo oltre il limite rifiuta la richiesta prima di qualsiasi elaborazione.
+   */
+  private static readonly FIELD_MAX_LENGTH: Record<string, number> = {
+    accountName: 255,
+    accountEmail: 255,
+    accountPassword: 128,
+    businessName: 255,
+    barName: 255,
+    address: 500,
+    vatNumber: 20,
+    contactEmail: 255,
+    phone: 30,
+    website: 500,
+    instagram: 500,
+    facebook: 500,
+    tiktok: 500,
+    cardColor: 20,
+    cardUseCover: 10,
+    latitude: 30,
+    longitude: 30,
+    hours: 20_000,
+    openingHours: 20_000,
+    offers: 100_000,
+  };
+  private static readonly DEFAULT_FIELD_MAX_LENGTH = 2_000;
+
+  private findOversizedField(data: Record<string, string>): string | null {
+    for (const [field, value] of Object.entries(data)) {
+      const max = BusinessRequestController.FIELD_MAX_LENGTH[field] ?? BusinessRequestController.DEFAULT_FIELD_MAX_LENGTH;
+      if (value.length > max) return field;
+    }
+    return null;
+  }
+
   private async parseMultipart(request: FastifyRequest): Promise<{
     data: Record<string, string>;
     docBuffer: Buffer | null; docMimeType: string | null; docFileName: string | null;
@@ -320,6 +356,10 @@ export class BusinessRequestController {
       }
 
       const { data, ...files } = await this.parseMultipart(request);
+      const oversizedField = this.findOversizedField(data);
+      if (oversizedField) {
+        return reply.status(400).send({ success: false, error: `Campo troppo lungo: ${oversizedField}`, code: "VALIDATION_ERROR" });
+      }
       const businessRequest = await this.persistBusinessRequest(reply, data, files, userId);
       if (!businessRequest) return;
 
@@ -342,6 +382,10 @@ export class BusinessRequestController {
     try {
       // 1. Parsifica l'intero body multipart (un'unica passata sul stream)
       const { data, ...files } = await this.parseMultipart(request);
+      const oversizedField = this.findOversizedField(data);
+      if (oversizedField) {
+        return reply.status(400).send({ success: false, error: `Campo troppo lungo: ${oversizedField}`, code: "VALIDATION_ERROR" });
+      }
 
       // 2. Valida i campi account
       const accountName = (data.accountName || "").trim();

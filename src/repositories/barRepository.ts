@@ -271,7 +271,6 @@ export class BarRepository {
    */
   async getAllBars(): Promise<Array<{
     id: string;
-    user_id: string;
     iva: string;
     name: string;
     merchant_name: string;
@@ -289,7 +288,6 @@ export class BarRepository {
       const query = `
         SELECT
           id,
-          user_id,
           iva,
           merchant_name,
           name,

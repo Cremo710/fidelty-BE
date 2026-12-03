@@ -90,6 +90,8 @@ const parseBarQrValue = (rawValue: string): string | null => {
   return normalized;
 };
 
+const MAX_REJECTION_REASON_LENGTH = 500;
+
 export class ConsumptionRequestController {
   private async cleanupExpiredUnusedOcrSessions(limit = 30): Promise<void> {
     const pool = databaseService.getPool();
@@ -262,10 +264,9 @@ export class ConsumptionRequestController {
       semaphoreStatus: row.semaphore_status ?? null,
       signalFlags: Array.isArray(row.signal_flags) ? row.signal_flags : [],
       retroactiveFlagged: row.retroactive_flagged ?? false,
+      // Solo il nome: email e id del cliente non servono al personale del locale
       requester: {
-        id: row.requester_user_id,
         name: row.requester_name_snapshot,
-        email: row.requester_email_snapshot,
       },
       rejectionReason: row.rejection_reason,
       approvedAt: row.approved_at,
@@ -653,6 +654,9 @@ export class ConsumptionRequestController {
           error: "La foto dello scontrino è obbligatoria",
           code: "OCR_SESSION_REQUIRED",
         });
+      }
+      if (typeof body.ocrSessionId !== "string" || !/^[0-9A-Za-z]{1,40}$/.test(body.ocrSessionId)) {
+        return reply.status(400).send({ success: false, error: "Sessione OCR non trovata", code: "OCR_SESSION_NOT_FOUND" });
       }
 
       const isMockedLocation = body.isMockedLocation === true || body.isMockedLocation === "true";
@@ -1158,7 +1162,9 @@ export class ConsumptionRequestController {
         return reply.status(404).send({ success: false, error: "Bar non trovato", code: "BAR_NOT_FOUND" });
       }
 
-      const limitDays = Number((request.query as any)?.limitDays) || 7;
+      // Da 1 a 90 giorni: oltre, l'intervallo non ha senso per l'elenco del locale
+      const requestedDays = Math.trunc(Number((request.query as any)?.limitDays)) || 7;
+      const limitDays = Math.min(Math.max(requestedDays, 1), 90);
       const requests = await consumptionRequestRepository.listCreditedByBarId(bar.id, limitDays);
 
       return reply.status(200).send({
@@ -1205,6 +1211,17 @@ export class ConsumptionRequestController {
 
       if (correctedAmount !== null && (!Number.isFinite(correctedAmount) || correctedAmount <= 0)) {
         return reply.status(400).send({ success: false, error: "Importo corretto non valido", code: "INVALID_CORRECTED_AMOUNT" });
+      }
+
+      if (
+        body.rejectionReason !== undefined && body.rejectionReason !== null
+        && (typeof body.rejectionReason !== "string" || body.rejectionReason.length > MAX_REJECTION_REASON_LENGTH)
+      ) {
+        return reply.status(400).send({
+          success: false,
+          error: `Il motivo del rifiuto può contenere al massimo ${MAX_REJECTION_REASON_LENGTH} caratteri`,
+          code: "INVALID_REJECTION_REASON",
+        });
       }
 
       const bar = await resolveOwnedBarForRequest(request);

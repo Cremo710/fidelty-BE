@@ -881,6 +881,10 @@ export class AuthController {
       if (!token || typeof token !== "string" || token.trim().length === 0) {
         return reply.status(400).send({ success: false, error: "token obbligatorio", code: "MISSING_TOKEN" });
       }
+      // Stesso limite del logout: un token Expo è lungo poche decine di caratteri
+      if (token.trim().length > 512) {
+        return reply.status(400).send({ success: false, error: "token non valido", code: "INVALID_PUSH_TOKEN" });
+      }
 
       const cleanToken = token.trim();
       const cleanPlatform = platform && ["ios", "android"].includes(platform) ? platform : null;

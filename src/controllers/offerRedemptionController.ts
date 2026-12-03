@@ -411,10 +411,9 @@ export class OfferRedemptionController {
             ...redemption,
             redeemed_at: new Date(),
           }),
+          // Al personale che convalida basta il nome del cliente
           customer: {
-            id: redemption.user_id,
             name: redemption.user_name,
-            email: redemption.user_email,
           },
           redeemedAt: new Date().toISOString(),
         },

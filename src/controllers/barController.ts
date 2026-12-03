@@ -8,6 +8,7 @@ import {
   type BarRegistrationInput,
 } from "../validators/barValidator.js";
 import { saveAndOptimizeImage, isImageFile, isFileSizeValid, checkImageContent } from "../utils/imageUpload.js";
+import { hasBarPermission } from "../utils/barPermissions.js";
 import { offerRepository } from "../repositories/offerRepository.js";
 import { openingHoursRepository } from "../repositories/openingHoursRepository.js";
 import { validateCreateOfferInput } from "../validators/offerValidator.js";
@@ -382,6 +383,17 @@ export class BarController {
 
       const input = validation.data!;
       const updates: any = {};
+
+      // L'indirizzo determina le coordinate, cioè il centro del raggio GPS antifrode:
+      // cambiarlo vale come modificare le regole antifrode (solo il titolare)
+      const addressChanged = Boolean(input.address) && input.address!.trim() !== (bar.address ?? "").trim();
+      if (addressChanged && !(request.barRole && hasBarPermission(request.barRole, "fraud.config"))) {
+        return reply.status(403).send({
+          success: false,
+          error: "Solo il titolare può cambiare l'indirizzo dell'attività",
+          code: "ADDRESS_CHANGE_FORBIDDEN",
+        });
+      }
 
       if (input.barName) updates.name = input.barName;
       if (input.address) updates.address = input.address;
