@@ -67,9 +67,7 @@ export interface BarCompleteCreationData {
 export interface BarActivityItem {
   id: string;
   type: "consumption_request";
-  userId: string | null;
   userName: string | null;
-  userEmail: string | null;
   totalAmount: number | null;
   pointsEarned: number;
   status: string | null;
@@ -93,8 +91,10 @@ export interface BarDashboardStats {
 }
 
 export interface BarRankingEntry {
-  userId: string;
-  publicId: string;
+  /** Solo per l'utente che chiede la classifica: degli altri non si espone l'id interno. */
+  userId: string | null;
+  isCurrentUser: boolean;
+  publicId: string | null;
   name: string;
   profileImage: string | null;
   points: number;
@@ -374,10 +374,14 @@ export class BarRepository {
       ),
     ]);
 
-    const toPublicEntry = (row: any) => {
+    // Lo userId è lo stesso in tutti i locali: esposto per gli altri utenti permetterebbe di
+    // riconoscere la stessa persona nelle classifiche di bar diversi. Resta solo il proprio.
+    const toPublicEntry = (row: any): BarRankingEntry => {
       const isCurrentUser = row.userId === currentUserId;
       return {
         ...row,
+        userId: isCurrentUser ? row.userId : null,
+        isCurrentUser,
         name: isCurrentUser ? row.name : abbreviateName(row.name),
         publicId: isCurrentUser ? row.publicId : null,
         points: Number(row.points) || 0,
@@ -609,9 +613,7 @@ export class BarRepository {
           `
             SELECT
               cr.id,
-              cr.requester_user_id AS user_id,
               u.name AS user_name,
-              u.email AS user_email,
               cr.amount AS total_amount,
               cr.points_preview AS points_earned,
               cr.status,
@@ -646,9 +648,8 @@ export class BarRepository {
         activities: activitiesResult.rows.map((row: any) => ({
           id: row.id,
           type: "consumption_request",
-          userId: row.user_id,
+          // Solo il nome: email e id del cliente non servono alla dashboard del locale
           userName: row.user_name,
-          userEmail: row.user_email,
           totalAmount: row.total_amount !== null ? Number(row.total_amount) : null,
           pointsEarned: Number(row.points_earned) || 0,
           status: row.status || null,

@@ -128,11 +128,11 @@ describe.skipIf(!testUrl)("integrazione sessioni, identità scontrini, email e r
       expect((await refresh(successor)).statusCode).toBe(200);
     });
 
-    it("una sessione iniziata oltre 60 giorni fa si chiude e torna al login", async () => {
+    it("una sessione iniziata oltre 90 giorni fa si chiude e torna al login", async () => {
       const user = await createUser();
       const first = await login(user);
       const { family } = await familyOf(first);
-      await db().query("UPDATE refresh_tokens SET created_at = NOW() - INTERVAL '61 days' WHERE family_id = $1", [family]);
+      await db().query("UPDATE refresh_tokens SET created_at = NOW() - INTERVAL '91 days' WHERE family_id = $1", [family]);
 
       const res = await refresh(first);
       expect(res.statusCode).toBe(401);
@@ -141,11 +141,11 @@ describe.skipIf(!testUrl)("integrazione sessioni, identità scontrini, email e r
       expect(tokens.every((t) => t.revoked)).toBe(true);
     });
 
-    it("una sessione di 59 giorni si rinnova ancora", async () => {
+    it("una sessione di 89 giorni si rinnova ancora", async () => {
       const user = await createUser();
       const first = await login(user);
       const { family } = await familyOf(first);
-      await db().query("UPDATE refresh_tokens SET created_at = NOW() - INTERVAL '59 days' WHERE family_id = $1", [family]);
+      await db().query("UPDATE refresh_tokens SET created_at = NOW() - INTERVAL '89 days' WHERE family_id = $1", [family]);
 
       expect((await refresh(first)).statusCode).toBe(200);
     });

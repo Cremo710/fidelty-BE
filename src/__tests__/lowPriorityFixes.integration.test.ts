@@ -240,5 +240,40 @@ describe.skipIf(!testUrl)("integrazione correzioni B5–B8 (database di test)", 
       expect(bar).not.toHaveProperty("user_id");
       expect(JSON.stringify(bars)).not.toContain(manager.id);
     });
+
+    it("la dashboard del locale mostra il nome del cliente, senza email né id", async () => {
+      const { barId } = await createBar();
+      const customer = await createUser();
+      await db().query(
+        `INSERT INTO consumption_requests (
+           id, requester_user_id, bar_id, amount, points_preview, status, qr_code_value, requester_name_snapshot, requester_email_snapshot
+         ) VALUES ($1, $2, $3, 10, 1000, 'approved', $4, 'Mario', $5)`,
+        [ulid(), customer.id, barId, `qr-${ulid()}`, customer.email],
+      );
+      const stats = await barRepository.getDashboardStats(barId);
+      expect(stats.activities).toHaveLength(1);
+      expect(stats.activities[0].userName).toBe("Utente test");
+      expect(stats.activities[0]).not.toHaveProperty("userEmail");
+      expect(stats.activities[0]).not.toHaveProperty("userId");
+      expect(JSON.stringify(stats)).not.toContain(customer.email);
+      expect(JSON.stringify(stats)).not.toContain(customer.id);
+    });
+
+    it("la classifica non espone lo userId degli altri clienti, solo il proprio", async () => {
+      const { barId } = await createBar();
+      const me = await createUser();
+      const other = await createUser();
+      await db().query(
+        "INSERT INTO loyalty_cards (user_id, bar_id, points, lifetime_points) VALUES ($1, $3, 500, 500), ($2, $3, 900, 900)",
+        [me.id, other.id, barId],
+      );
+      const ranking = await barRepository.getBarRanking(barId, me.id);
+      expect(ranking.topEntries.map((e) => [e.position, e.isCurrentUser, e.userId])).toEqual([
+        [1, false, null],
+        [2, true, me.id],
+      ]);
+      expect(ranking.currentUserEntry).toMatchObject({ isCurrentUser: true, userId: me.id, position: 2 });
+      expect(JSON.stringify(ranking)).not.toContain(other.id);
+    });
   });
 });

@@ -16,7 +16,7 @@ export const REFRESH_ROTATION_GRACE_MS = 60_000;
  * la rinnova ogni giorno: un token rubato non può essere tenuto in vita per sempre.
  * Allo scadere l'app torna al login.
  */
-export const REFRESH_FAMILY_MAX_AGE_MS = 60 * 24 * 60 * 60 * 1000;
+export const REFRESH_FAMILY_MAX_AGE_MS = 90 * 24 * 60 * 60 * 1000;
 
 export interface StoredRefreshToken {
   revoked: boolean;
