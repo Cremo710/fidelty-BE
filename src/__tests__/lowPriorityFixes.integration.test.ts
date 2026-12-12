@@ -274,6 +274,9 @@ describe.skipIf(!testUrl)("integrazione correzioni B5–B8 (database di test)", 
       ]);
       expect(ranking.currentUserEntry).toMatchObject({ isCurrentUser: true, userId: me.id, position: 2 });
       expect(JSON.stringify(ranking)).not.toContain(other.id);
+      // Il publicId invece si vede per tutti (codice amico pubblico)
+      const otherPublicId = (await db().query<{ public_id: string }>("SELECT public_id FROM utenti WHERE id = $1", [other.id])).rows[0].public_id;
+      expect(ranking.topEntries[0].publicId).toBe(otherPublicId);
     });
   });
 });

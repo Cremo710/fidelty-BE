@@ -374,8 +374,8 @@ export class BarRepository {
       ),
     ]);
 
-    // Lo userId è lo stesso in tutti i locali: esposto per gli altri utenti permetterebbe di
-    // riconoscere la stessa persona nelle classifiche di bar diversi. Resta solo il proprio.
+    // Lo userId interno resta solo il proprio. Il publicId (il codice per aggiungere un amico)
+    // è pubblico per scelta di prodotto e si mostra per tutti.
     const toPublicEntry = (row: any): BarRankingEntry => {
       const isCurrentUser = row.userId === currentUserId;
       return {
@@ -383,7 +383,7 @@ export class BarRepository {
         userId: isCurrentUser ? row.userId : null,
         isCurrentUser,
         name: isCurrentUser ? row.name : abbreviateName(row.name),
-        publicId: isCurrentUser ? row.publicId : null,
+        publicId: row.publicId,
         points: Number(row.points) || 0,
         position: Number(row.position) || 0,
       };
