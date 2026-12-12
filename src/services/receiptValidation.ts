@@ -75,7 +75,9 @@ function rawReceiptDates(text: string): string[] {
 }
 
 function rawVatNumbers(text: string): string[] {
-  return Array.from(text.matchAll(/\b\d{11}\b/g), (match) => match[0]);
+  // 11 cifre non attaccate ad altre cifre: accetta anche "IT01234567890" (con \b il prefisso IT
+  // attaccato impediva il riconoscimento e lo scontrino veniva rifiutato con RECEIPT_VAT_MISMATCH)
+  return Array.from(text.matchAll(/(?<!\d)\d{11}(?!\d)/g), (match) => match[0]);
 }
 
 const AMOUNT_LABEL_RE = /\b(?:IMPORTO\s+PAGATO|TOTALE\s+(?:COMPLESSIVO|DA\s+PAGARE|DOCUMENTO|EURO)|TOTALE)\b/i;

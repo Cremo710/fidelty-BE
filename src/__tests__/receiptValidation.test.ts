@@ -90,6 +90,18 @@ describe("receipt OCR validation", () => {
     expect(validateReceiptOcr(result, { now: NOW })).toEqual({ valid: false, code });
   });
 
+  it("accetta la P.IVA stampata con il prefisso IT attaccato", () => {
+    const r = validResult();
+    r.rawText = r.rawText.replace("P.Iva 03739970139", "P.IVA IT03739970139");
+    expect(validateReceiptOcr(r, { now: NOW })).toMatchObject({ valid: true, data: { vatNumber: "03739970139" } });
+  });
+
+  it("non riconosce la P.IVA dentro una sequenza di cifre più lunga", () => {
+    const r = validResult();
+    r.rawText = r.rawText.replace("P.Iva 03739970139", "P.Iva 0373997013912");
+    expect(validateReceiptOcr(r, { now: NOW })).toEqual({ valid: false, code: "RECEIPT_VAT_MISMATCH" });
+  });
+
   it("allows confidence and validity thresholds to be configured", () => {
     const result = validResult();
     const config = { ...RECEIPT_VALIDATION_CONFIG, minAmountConfidence: 0.8 };

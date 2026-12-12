@@ -12,7 +12,7 @@ import { platformConfigRepository } from "../repositories/platformConfigReposito
 import { semaphoreService } from "../services/semaphoreService.js";
 import { databaseService } from "../services/databaseService.js";
 import { extractDocId, extractReceiptFields } from "../services/visionOcrService.js";
-import { isValidItalianVatNumber, validateReceiptOcr } from "../services/receiptValidation.js";
+import { isValidItalianVatNumber, RECEIPT_VALIDATION_CONFIG, validateReceiptOcr } from "../services/receiptValidation.js";
 import { checkImageContent, deleteCloudinaryImageByUrl, getSignedCloudinaryUrl, uploadReceiptImage } from "../utils/imageUpload.js";
 import { splitPointsEqually } from "../utils/pointsAllocation.js";
 import { findBarStaffUserIds, isBarStaff } from "../utils/barStaff.js";
@@ -490,6 +490,7 @@ export class ConsumptionRequestController {
         mappedFields: ["amount", "docId", "date", "vatNumber", "fieldsFound", "durationMs"],
       }));
       if (!ocrResult.rawText.trim()) {
+        request.log.warn({ event: "receipt_ocr_rejected", code: "RECEIPT_OCR_NO_TEXT" });
         return reply.status(422).send({
           success: false,
           error: "Non siamo riusciti a leggere lo scontrino. Scatta una nuova foto più nitida e illuminata.",
@@ -499,10 +500,17 @@ export class ConsumptionRequestController {
 
       const validation = validateReceiptOcr(ocrResult);
       if (!validation.valid) {
+        // Solo il codice del motivo (nessun dato dello scontrino): dice subito perché è stato rifiutato
+        request.log.warn({ event: "receipt_ocr_rejected", code: validation.code });
         return reply.status(422).send({
           success: false,
           error: "Non è stato possibile verificare i dati obbligatori dello scontrino. Controlla che la foto sia nitida e riprova.",
           code: validation.code,
+          // Limiti configurati, per messaggi precisi nell'app ("più vecchio di 7 giorni", "oltre 2000 €")
+          data: {
+            maxReceiptAgeDays: RECEIPT_VALIDATION_CONFIG.maxReceiptAgeDays,
+            maxAmount: RECEIPT_VALIDATION_CONFIG.maxAmount,
+          },
         });
       }
 
@@ -521,6 +529,7 @@ export class ConsumptionRequestController {
       const extractedVatNumber = normalizedReceipt.vatNumber;
       const gate = await evaluatePivaBarGate(extractedVatNumber, (piva) => barRepository.findByPiva(piva));
       if (gate.blocked) {
+        request.log.warn({ event: "receipt_ocr_rejected", code: gate.code });
         return reply.status(gate.status).send({
           success: false,
           error: gate.error,
