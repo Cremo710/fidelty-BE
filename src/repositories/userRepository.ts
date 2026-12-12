@@ -409,29 +409,54 @@ export class UserRepository {
     }
   }
 
-  /** Codice di verifica ancora utilizzabile (non usato, non scaduto, sotto i 5 tentativi). */
-  async findValidEmailVerificationToken(userId: string, tokenHash: string): Promise<{
-    pending_password_hash: string | null;
-    pending_name: string | null;
-  } | null> {
-    const result = await databaseService.getPool().query(
+  /**
+   * Riserva un tentativo di verifica PRIMA di confrontare il codice, con un solo UPDATE atomico:
+   * `attempts = attempts + 1 ... WHERE attempts < 5`. Così le richieste parallele non possono
+   * superare i 5 tentativi (con "leggi, confronta, poi incrementa" ognuna vedeva lo stesso contatore).
+   *
+   * Il tentativo si conta su tutti i codici ancora attivi dell'utente (non si sa quale stia
+   * indovinando chi sbaglia), ma solo se hanno ancora tentativi: i codici esauriti non tornano utilizzabili.
+   * - `available: false` → nessun codice attivo con tentativi residui (esauriti, scaduti o già usati);
+   * - `token` valorizzato → il codice presentato è tra quelli attivi (con la password in attesa, se c'è);
+   * - `token: null` → codice sbagliato, ma il tentativo è stato contato.
+   */
+  async reserveEmailVerificationAttempt(userId: string, tokenHash: string): Promise<{
+    available: boolean;
+    token: { pending_password_hash: string | null; pending_name: string | null } | null;
+  }> {
+    const result = await databaseService.getPool().query<{
+      token_hash: string;
+      pending_password_hash: string | null;
+      pending_name: string | null;
+      created_at: Date;
+    }>(
       `
-        SELECT pending_password_hash, pending_name
-        FROM email_verification_tokens
+        UPDATE email_verification_tokens
+        SET attempts = attempts + 1
         WHERE user_id = $1
-          AND token_hash = $2
           AND consumed_at IS NULL
           AND expires_at > CURRENT_TIMESTAMP
           AND attempts < 5
-        ORDER BY created_at DESC
-        LIMIT 1
+        RETURNING token_hash, pending_password_hash, pending_name, created_at
       `,
-      [userId, tokenHash],
+      [userId],
     );
-    return result.rows[0] || null;
+    if (result.rows.length === 0) {
+      return { available: false, token: null };
+    }
+    // Più codici attivi con lo stesso hash sono quasi impossibili; in caso, vale il più recente
+    const match = result.rows
+      .filter((row) => row.token_hash === tokenHash)
+      .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())[0];
+    return {
+      available: true,
+      token: match ? { pending_password_hash: match.pending_password_hash, pending_name: match.pending_name } : null,
+    };
   }
 
   async consumeEmailVerificationToken(userId: string, tokenHash: string): Promise<string | null> {
+    // `attempts <= 5`: il tentativo corrente è già stato riservato (reserveEmailVerificationAttempt),
+    // quindi sul quinto tentativo il contatore vale 5 e il codice giusto deve poter passare.
     const query = `
       UPDATE email_verification_tokens
       SET consumed_at = CURRENT_TIMESTAMP
@@ -439,7 +464,7 @@ export class UserRepository {
         AND token_hash = $2
         AND consumed_at IS NULL
         AND expires_at > CURRENT_TIMESTAMP
-        AND attempts < 5
+        AND attempts <= 5
       RETURNING user_id
     `;
 
@@ -450,17 +475,6 @@ export class UserRepository {
       console.error("Errore nel consumo del token di verifica email:", error);
       throw error;
     }
-  }
-
-  async recordFailedEmailVerificationAttempt(userId: string): Promise<void> {
-    await databaseService.getPool().query(
-      `
-        UPDATE email_verification_tokens
-        SET attempts = attempts + 1
-        WHERE user_id = $1 AND consumed_at IS NULL
-      `,
-      [userId],
-    );
   }
 
   async invalidateEmailVerificationTokens(userId: string): Promise<void> {

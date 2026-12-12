@@ -502,6 +502,36 @@ describe.skipIf(!testUrl)("integrazione flussi punti (database di test)", () => 
       expect(await points(owner.id)).toBe(1500);
     });
 
+    it("importo corretto che vale 0 punti: 400 CORRECTED_AMOUNT_TOO_LOW, nessun punto e richiesta ancora in attesa", async () => {
+      const { owner, requestId } = await pendingRequest(10);
+      const res = await approve(managerId, "manager", requestId, 0.001);
+      expect(res.statusCode).toBe(400);
+      expect(res.body.code).toBe("CORRECTED_AMOUNT_TOO_LOW");
+      expect(await points(owner.id)).toBe(0);
+      const status = await db().query<{ status: string }>("SELECT status FROM consumption_requests WHERE id = $1", [requestId]);
+      expect(status.rows[0].status).toBe("pending");
+      // Poi si può ancora approvare con un importo valido
+      expect((await approve(managerId, "manager", requestId, 5)).statusCode).toBe(200);
+      expect(await points(owner.id)).toBe(500);
+    });
+
+    it("importo corretto non numerico ('12abc'): 400 INVALID_CORRECTED_AMOUNT, nessun punto", async () => {
+      const { owner, requestId } = await pendingRequest(10);
+      const res = await call(
+        (req, rep) => consumptionRequestController.updateStatus(req, rep),
+        {
+          userId: managerId,
+          barRole: "manager",
+          headers: { "x-bar-id": barId },
+          params: { id: requestId },
+          body: { status: "approved", correctedAmount: "12abc" },
+        },
+      );
+      expect(res.statusCode).toBe(400);
+      expect(res.body.code).toBe("INVALID_CORRECTED_AMOUNT");
+      expect(await points(owner.id)).toBe(0);
+    });
+
     it("chi riceve i punti è entrato nello staff dopo l'invio: la richiesta non si approva", async () => {
       const { owner, requestId } = await pendingRequest(10);
       await db().query(

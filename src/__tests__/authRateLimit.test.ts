@@ -33,6 +33,8 @@ async function buildApp(): Promise<FastifyInstance> {
     const { password } = request.body as { password: string };
     return password === "ok" ? reply.send({ success: true }) : reply.status(401).send({ success: false });
   });
+  // Errore del server: non è un tentativo fallito dell'utente, non deve consumare il limite
+  app.post("/boom", guard, async (_request, reply) => reply.status(500).send({ success: false }));
   return app;
 }
 
@@ -92,5 +94,39 @@ describe("createAuthLimitGuard", () => {
     expect((await login(app, "altro@x.it", "bad", "10.0.0.1", "9.9.9.9, 5.5.5.5")).statusCode).toBe(429);
     // Un altro client dietro lo stesso proxy non è bloccato
     expect((await login(app, "altro@x.it", "bad", "10.0.0.1", "6.6.6.6")).statusCode).toBe(401);
+  });
+
+  it("richieste parallele: la soglia vale anche prima che arrivi la prima risposta", async () => {
+    // Soglia email+IP = 3: con 10 richieste contemporanee ne passano esattamente 3, le altre 7 sono 429
+    const responses = await Promise.all(Array.from({ length: 10 }, () => login(app, "a@x.it", "bad", "10.0.0.1")));
+    const codes = responses.map((r) => r.statusCode);
+    expect(codes.filter((c) => c === 401)).toHaveLength(3);
+    expect(codes.filter((c) => c === 429)).toHaveLength(7);
+    expect(responses.find((r) => r.statusCode === 429)!.json().code).toBe("RATE_LIMITED");
+  });
+
+  it("i login riusciti (anche paralleli) restituiscono lo slot: il conteggio riparte da zero", async () => {
+    const ok = await Promise.all(Array.from({ length: 3 }, () => login(app, "a@x.it", "ok", "10.0.0.1")));
+    expect(ok.map((r) => r.statusCode)).toEqual([200, 200, 200]);
+    // Se lo slot non fosse restituito, il blocco scatterebbe prima del terzo fallimento
+    for (let i = 0; i < 3; i++) {
+      expect((await login(app, "a@x.it", "bad", "10.0.0.1")).statusCode).toBe(401);
+    }
+    expect((await login(app, "a@x.it", "bad", "10.0.0.1")).statusCode).toBe(429);
+  });
+
+  it("un 429 non viene rimborsato: la richiesta respinta resta conteggiata", async () => {
+    for (let i = 0; i < 3; i++) await login(app, "a@x.it", "bad", "10.0.0.1");
+    // Anche con la password giusta, finché dura il blocco la risposta resta 429
+    for (let i = 0; i < 3; i++) {
+      expect((await login(app, "a@x.it", "ok", "10.0.0.1")).statusCode).toBe(429);
+    }
+  });
+
+  it("un errore 500 non consuma il limite", async () => {
+    for (let i = 0; i < 10; i++) {
+      const res = await app.inject({ method: "POST", url: "/boom", remoteAddress: "10.0.0.1", payload: { email: "a@x.it" } });
+      expect(res.statusCode).toBe(500);
+    }
   });
 });

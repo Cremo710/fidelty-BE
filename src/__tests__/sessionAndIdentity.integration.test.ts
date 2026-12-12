@@ -128,6 +128,24 @@ describe.skipIf(!testUrl)("integrazione sessioni, identità scontrini, email e r
       expect((await refresh(successor)).statusCode).toBe(200);
     });
 
+    it("un token ruotato 5 minuti fa è ancora accettato; ruotato 11 minuti fa è riuso e revoca la famiglia", async () => {
+      const user = await createUser();
+      const first = await login(user);
+      expect((await refresh(first)).statusCode).toBe(200);
+
+      await db().query("UPDATE refresh_tokens SET rotated_at = NOW() - INTERVAL '5 minutes' WHERE token_hash = $1", [hashRefreshToken(first)]);
+      const withinGrace = await refresh(first);
+      expect(withinGrace.statusCode).toBe(200);
+
+      // Oltre i 10 minuti dalla rotazione lo stesso token conta come riuso
+      await db().query("UPDATE refresh_tokens SET rotated_at = NOW() - INTERVAL '11 minutes' WHERE token_hash = $1", [hashRefreshToken(first)]);
+      const reused = await refresh(first);
+      expect(reused.statusCode).toBe(401);
+      expect(reused.body.code).toBe("REFRESH_TOKEN_REUSED");
+      const { tokens } = await familyOf(first);
+      expect(tokens.every((t) => t.revoked)).toBe(true);
+    });
+
     it("una sessione iniziata oltre 90 giorni fa si chiude e torna al login", async () => {
       const user = await createUser();
       const first = await login(user);

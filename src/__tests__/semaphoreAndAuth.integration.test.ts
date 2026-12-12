@@ -80,10 +80,54 @@ describe.skipIf(!testUrl)("integrazione (database di test)", () => {
       const u = await newUser();
       const hash = createHash("sha256").update("111111").digest("hex");
       await userRepository.storeEmailVerificationToken(u.id, hash, new Date(Date.now() + 60_000));
+      const wrong = createHash("sha256").update("000000").digest("hex");
       for (let i = 0; i < 5; i += 1) {
-        await userRepository.recordFailedEmailVerificationAttempt(u.id);
+        expect((await userRepository.reserveEmailVerificationAttempt(u.id, wrong)).available).toBe(true);
       }
+      // Sesto tentativo, anche col codice giusto: nessun tentativo residuo
+      expect(await userRepository.reserveEmailVerificationAttempt(u.id, hash)).toEqual({ available: false, token: null });
       expect(await userRepository.consumeEmailVerificationToken(u.id, hash)).toBeNull();
+    });
+
+    it("il quinto tentativo, se è il codice giusto, viene accettato", async () => {
+      const u = await newUser();
+      const hash = createHash("sha256").update("333333").digest("hex");
+      const wrong = createHash("sha256").update("000000").digest("hex");
+      await userRepository.storeEmailVerificationToken(u.id, hash, new Date(Date.now() + 60_000));
+      for (let i = 0; i < 4; i += 1) {
+        expect((await userRepository.reserveEmailVerificationAttempt(u.id, wrong)).token).toBeNull();
+      }
+      const fifth = await userRepository.reserveEmailVerificationAttempt(u.id, hash);
+      expect(fifth.available).toBe(true);
+      expect(fifth.token).not.toBeNull();
+      expect(await userRepository.consumeEmailVerificationToken(u.id, hash)).toBe(u.id);
+    });
+
+    it("tentativi paralleli: se ne riservano al massimo 5, anche con 20 richieste insieme", async () => {
+      const u = await newUser();
+      const hash = createHash("sha256").update("444444").digest("hex");
+      const wrong = createHash("sha256").update("000000").digest("hex");
+      await userRepository.storeEmailVerificationToken(u.id, hash, new Date(Date.now() + 60_000));
+
+      const results = await Promise.all(
+        Array.from({ length: 20 }, () => userRepository.reserveEmailVerificationAttempt(u.id, wrong)),
+      );
+
+      expect(results.filter((r) => r.available)).toHaveLength(5);
+      const row = await databaseService.getPool().query<{ attempts: number }>(
+        "SELECT attempts FROM email_verification_tokens WHERE user_id = $1",
+        [u.id],
+      );
+      expect(row.rows[0].attempts).toBe(5);
+      // Il codice giusto arriva dopo: ormai è bloccato
+      expect((await userRepository.reserveEmailVerificationAttempt(u.id, hash)).available).toBe(false);
+    });
+
+    it("un codice scaduto non ha tentativi riservabili", async () => {
+      const u = await newUser();
+      const hash = createHash("sha256").update("555555").digest("hex");
+      await userRepository.storeEmailVerificationToken(u.id, hash, new Date(Date.now() - 1000));
+      expect((await userRepository.reserveEmailVerificationAttempt(u.id, hash)).available).toBe(false);
     });
 
     it("un codice scaduto non è valido", async () => {

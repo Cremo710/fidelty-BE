@@ -8,8 +8,9 @@ export function hashRefreshToken(token: string): string {
 /**
  * Finestra in cui un token appena ruotato viene ancora accettato: copre la risposta di
  * refresh persa per un problema di rete, dopo la quale il client riprova con il token vecchio.
+ * 10 minuti: un'app in background o senza rete può ripresentare il token ben oltre il minuto.
  */
-export const REFRESH_ROTATION_GRACE_MS = 60_000;
+export const REFRESH_ROTATION_GRACE_MS = 10 * 60 * 1000;
 
 /**
  * Durata massima di una sessione (famiglia di refresh token nata da un login), anche se l'app

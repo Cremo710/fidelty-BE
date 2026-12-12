@@ -453,11 +453,13 @@ export class ConsumptionRequestController {
 
       // ── Controlla duplicato immagine (stessa foto già consumata) ──────────
       const pool = databaseService.getPool();
-      const dupImage = await pool.query<{ id: string; consumed_at: string | null }>(
-        "SELECT id, consumed_at FROM receipt_ocr_sessions WHERE image_sha256 = $1 LIMIT 1",
+      // Solo le sessioni già consumate contano: senza il filtro il LIMIT 1 poteva restituire una
+      // sessione non consumata (stessa foto caricata due volte) e nascondere quella consumata.
+      const dupImage = await pool.query<{ id: string }>(
+        "SELECT id FROM receipt_ocr_sessions WHERE image_sha256 = $1 AND consumed_at IS NOT NULL LIMIT 1",
         [imageSha256],
       );
-      if (dupImage.rows.length > 0 && dupImage.rows[0].consumed_at !== null) {
+      if (dupImage.rows.length > 0) {
         return reply.status(409).send({
           success: false,
           error: "Questa foto scontrino è già stata utilizzata.",
@@ -1207,9 +1209,10 @@ export class ConsumptionRequestController {
         });
       }
 
-      // Parse optional corrected amount (barista override)
+      // Parse optional corrected amount (barista override).
+      // Number() e non parseFloat: "12abc" deve essere rifiutato, non letto come 12
       const correctedAmount = body.correctedAmount != null
-        ? (typeof body.correctedAmount === "number" ? body.correctedAmount : Number.parseFloat(String(body.correctedAmount)))
+        ? (typeof body.correctedAmount === "number" ? body.correctedAmount : Number(String(body.correctedAmount)))
         : null;
 
       if (correctedAmount !== null && (!Number.isFinite(correctedAmount) || correctedAmount <= 0)) {
@@ -1264,6 +1267,10 @@ export class ConsumptionRequestController {
 
       if (errorMessage === "CORRECTED_AMOUNT_TOO_HIGH") {
         return reply.status(400).send({ success: false, error: "L'importo corretto non può superare il doppio dell'importo originale", code: errorMessage });
+      }
+
+      if (errorMessage === "CORRECTED_AMOUNT_TOO_LOW") {
+        return reply.status(400).send({ success: false, error: "L'importo è troppo basso per assegnare dei punti", code: errorMessage });
       }
 
       if (errorMessage === "CONSUMPTION_REQUEST_ALREADY_PROCESSED") {

@@ -199,11 +199,12 @@ export class AuthController {
 
       let verificationDispatch;
       try {
-        verificationDispatch = await this.issueEmailVerification({
-          id: userId,
-          email: input.email,
-          name: input.name,
-        });
+        // Anche il primo codice porta con sé la password della registrazione che l'ha generato:
+        // alla conferma vale quella (e non quella eventualmente cambiata sull'account nel frattempo)
+        verificationDispatch = await this.issueEmailVerification(
+          { id: userId, email: input.email, name: input.name },
+          { passwordHash: hashedPassword, name: input.name },
+        );
       } catch (emailError) {
         // Evita utenti orfani non verificabili: se l'invio dell'email fallisce, annulla la registrazione
         console.error("❌ Invio email di verifica fallito, rollback registrazione:", emailError);
@@ -606,9 +607,10 @@ export class AuthController {
       }
 
       const tokenHash = hashRawToken(input.token);
-      const token = await userRepository.findValidEmailVerificationToken(user.id, tokenHash);
+      // Il tentativo si riserva PRIMA del confronto (UPDATE atomico): richieste parallele non possono
+      // superare i 5 tentativi. Da qui in poi i rifiuti non incrementano più nulla.
+      const { token } = await userRepository.reserveEmailVerificationAttempt(user.id, tokenHash);
       if (!token) {
-        await userRepository.recordFailedEmailVerificationAttempt(user.id);
         return invalidCode();
       }
 
@@ -620,14 +622,12 @@ export class AuthController {
       if (input.password !== undefined) {
         const passwordMatches = await getAuthService().verifyPassword(input.password, expectedPasswordHash);
         if (!passwordMatches) {
-          await userRepository.recordFailedEmailVerificationAttempt(user.id);
           return invalidCode();
         }
       }
 
       const userId = await userRepository.consumeEmailVerificationToken(user.id, tokenHash);
       if (!userId) {
-        await userRepository.recordFailedEmailVerificationAttempt(user.id);
         return invalidCode();
       }
 

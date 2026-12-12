@@ -321,6 +321,11 @@ export class ConsumptionRequestRepository {
         throw new Error("CORRECTED_AMOUNT_TOO_HIGH");
       }
       const pointsEarned = Math.round(finalAmount * platformConfig.pointsPerEuro);
+      // Un importo così basso da non valere nemmeno un punto non si approva: la richiesta
+      // risulterebbe "approvata" senza accredito
+      if (pointsEarned <= 0) {
+        throw new Error("CORRECTED_AMOUNT_TOO_LOW");
+      }
       const participantResult = await client.query<{ user_id: string }>(
         `SELECT user_id
          FROM consumption_request_participants

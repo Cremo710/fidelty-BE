@@ -29,6 +29,13 @@ describe("decideRefresh", () => {
       .toEqual({ action: "accept" });
   });
 
+  it("la finestra di tolleranza è di 10 minuti: 9 minuti dopo la rotazione il token è ancora accettato", () => {
+    expect(REFRESH_ROTATION_GRACE_MS).toBe(10 * 60 * 1000);
+    const rotatedAt = new Date(NOW - 9 * 60 * 1000);
+    expect(decideRefresh({ revoked: true, rotated_at: rotatedAt }, { now: NOW, familyHasActiveToken: true }))
+      .toEqual({ action: "accept" });
+  });
+
   it("tratta come riuso un token ruotato oltre la finestra di tolleranza", () => {
     const rotatedAt = new Date(NOW - REFRESH_ROTATION_GRACE_MS - 1);
     expect(decideRefresh({ revoked: true, rotated_at: rotatedAt }, { now: NOW, familyHasActiveToken: true }))

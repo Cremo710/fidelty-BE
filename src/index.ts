@@ -29,6 +29,7 @@ import { requireBarPermission } from "./utils/barPermissionGuard.js";
 import { getSocialAuthPublicConfig } from "./services/socialAuthService.js";
 import { bodyEmail, buildRateLimitedError, createAuthLimitGuard, isAuthFailure } from "./utils/authRateLimit.js";
 import { getAllowedCorsOrigins, resolveNodeEnv, routeForLog } from "./utils/serverPolicy.js";
+import { isServerError, sendInternalError } from "./utils/errorResponse.js";
 
 // ==================== CONFIGURATION ====================
 
@@ -136,7 +137,8 @@ async function createServer(): Promise<FastifyInstance> {
   });
 
   // Le risposte 429 usano lo stesso formato del resto delle API ({ success, error, code });
-  // ogni altro errore viene rilanciato all'handler predefinito di Fastify, che resta invariato.
+  // gli errori 5xx rispondono con un messaggio generico (il dettaglio resta nei log);
+  // ogni altro errore (4xx) viene rilanciato all'handler predefinito di Fastify, che resta invariato.
   // Le risposte delle API sono dati personali e cambiano spesso: il client non deve metterle in cache
   app.addHook("onSend", async (request, reply, payload) => {
     if (request.url.startsWith("/api/") && !reply.hasHeader("Cache-Control")) {
@@ -145,13 +147,17 @@ async function createServer(): Promise<FastifyInstance> {
     return payload;
   });
 
-  app.setErrorHandler((error: Error & { statusCode?: number; code?: string }, _request, reply) => {
+  app.setErrorHandler((error: Error & { statusCode?: number; code?: string }, request, reply) => {
     if (error.statusCode === 429 && error.code === "RATE_LIMITED") {
       return reply.status(429).send({ success: false, error: error.message, code: "RATE_LIMITED" });
     }
     // Pool del database esaurito o database lento a rispondere: è temporaneo, il client riprova
     if (isDbPoolTimeout(error)) {
       return sendDbBusy(reply);
+    }
+    // Errori del server: niente error.message al client (può contenere SQL, percorsi, nomi di tabelle)
+    if (isServerError(error)) {
+      return sendInternalError(error, request, reply);
     }
     throw error;
   });

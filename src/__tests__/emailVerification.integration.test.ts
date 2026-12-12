@@ -160,4 +160,49 @@ describe.skipIf(!testUrl)("integrazione verifica email (database di test)", () =
     expect((await verify(email, victimCode)).statusCode).toBe(200);
     expect(await passwordIs(email, VICTIM_PASSWORD)).toBe(true);
   });
+
+  it("il codice della prima registrazione è legato alla password del primo registrante", async () => {
+    const email = newEmail();
+    await register(email, VICTIM_PASSWORD, "Vittima");
+    const code = lastCodeFor(email);
+
+    const stored = await databaseService.getPool().query<{ pending_password_hash: string | null; pending_name: string | null }>(
+      `SELECT t.pending_password_hash, t.pending_name FROM email_verification_tokens t JOIN utenti u ON u.id = t.user_id
+       WHERE LOWER(u.email) = LOWER($1) AND t.consumed_at IS NULL`,
+      [email],
+    );
+    expect(stored.rows).toHaveLength(1);
+    expect(stored.rows[0].pending_password_hash).not.toBeNull();
+    expect(stored.rows[0].pending_name).toBe("Vittima");
+
+    // Con una password diversa da quella della registrazione il codice è rifiutato...
+    const wrong = await verify(email, code, ATTACKER_PASSWORD);
+    expect(wrong.statusCode).toBe(400);
+    expect(wrong.body.code).toBe("INVALID_EMAIL_VERIFICATION_TOKEN");
+    expect((await userRepository.findByEmail(email))!.is_email_verified).toBe(false);
+    // ...e con quella giusta l'account si attiva
+    expect((await verify(email, code, VICTIM_PASSWORD)).statusCode).toBe(200);
+    expect(await passwordIs(email, VICTIM_PASSWORD)).toBe(true);
+  });
+
+  it("richieste di verifica parallele con codici sbagliati: dopo 5 tentativi anche il codice giusto è rifiutato", async () => {
+    const email = newEmail();
+    await register(email, VICTIM_PASSWORD, "Vittima");
+    const code = lastCodeFor(email);
+    const wrongCode = code === "000000" ? "111111" : "000000";
+
+    const results = await Promise.all(Array.from({ length: 20 }, () => verify(email, wrongCode, VICTIM_PASSWORD)));
+    expect(results.every((r) => r.statusCode === 400)).toBe(true);
+
+    const attempts = await databaseService.getPool().query<{ attempts: number }>(
+      `SELECT t.attempts FROM email_verification_tokens t JOIN utenti u ON u.id = t.user_id
+       WHERE LOWER(u.email) = LOWER($1) AND t.consumed_at IS NULL`,
+      [email],
+    );
+    expect(attempts.rows[0].attempts).toBe(5);
+
+    const right = await verify(email, code, VICTIM_PASSWORD);
+    expect(right.statusCode).toBe(400);
+    expect((await userRepository.findByEmail(email))!.is_email_verified).toBe(false);
+  });
 });
